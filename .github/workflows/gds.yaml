@@ -13,6 +13,31 @@ jobs:
         with:
           submodules: recursive
 
+      # LibreLane's PDK download (ciel) gives up after a 5 s stall, and the
+      # ~500 MB common archive regularly stalls on GitHub runners. Fetch it
+      # here with retries and cache it, so the build step finds it locally.
+      # PDK_VERSION is the one LibreLane asks for ("Version ... not found
+      # locally" in the build log): update it when the action moves on.
+      - name: Cache PDK
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/pdk/ciel
+          key: ciel-ihp-sg13-e73adb4045731ddec21634146d536380057f6a26
+
+      - name: Prefetch PDK
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PDK_VERSION: e73adb4045731ddec21634146d536380057f6a26
+        run: |
+          pip install 'ciel>=3.3,<4'
+          for i in 1 2 3 4 5 6; do
+            ciel fetch --pdk-root /home/runner/pdk --pdk-family ihp-sg13 -l all "$PDK_VERSION" && exit 0
+            echo "PDK fetch attempt $i failed, retrying"
+            sleep $((i * 10))
+          done
+          exit 1
+
       - name: Build GDS
         uses: TinyTapeout/tt-gds-action@ttihp27a
         with:
