@@ -45,3 +45,21 @@ Using Surfer
 ```sh
 surfer tb.fst
 ```
+
+## flex-emulator tests
+
+Three layers, all cocotb on Icarus Verilog:
+
+- **Integration** (`test.py`, this directory, `make -B`). Drives the top level through its pins only, with
+  an SPI controller that is asynchronous to the chip clock, so the same file also runs on the gate-level
+  netlist in CI. `fe_host.py` is the pin-level host model the tests share.
+- **Unit** (`unit/`, `make -C unit`). One run per leaf module, with the module itself as the simulation top.
+  Run a single one with `make -C unit fifo_async`.
+- **Mutation check** (`python3 mutate.py`). Breaks the RTL in known ways, one at a time, on a throwaway
+  copy of the repository, and confirms a test fails each time. A mutant that survives is a hole in the
+  tests or logic nothing depends on. It takes a few minutes and is not part of CI. Add a mutant whenever
+  a module gains a behaviour worth protecting.
+
+What simulation cannot show: metastability, and whether the clock-domain crossings are constrained
+correctly. The dual-clock FIFO and the frequency counter still need a formal proof and a multi-clock SDC
+before they go into the top level.

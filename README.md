@@ -1,44 +1,45 @@
 ![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
 
-# Tiny Tapeout Verilog Project Template
+# flex-emulator
 
-- [Read the documentation for project](docs/info.md)
+I'm building a chip that speaks hardware protocols from firmware you load after it's made, instead of from fixed UART, SPI or I2C blocks. It's going on the Tiny Tapeout IHP CMOS5L shuttle (March 2027) as an 8x4-tile design.
 
-## What is Tiny Tapeout?
+**Where it's at:** this is the bring-up skeleton. The plumbing is in; the programmable engines, the per-lane clocks and the edge-started oscillator aren't yet.
 
-Tiny Tapeout is an educational project that aims to make it easier and cheaper than ever to get your digital and analog designs manufactured on a real chip.
+## What's on the chip
 
-To learn more and get started, visit https://tinytapeout.com.
+- **Host link:** an SPI target. The demo board's microcontroller uses it to read and write registers.
+- **Registers:** ID, scratch, status, control, and the ports below.
+- **UART transmitter:** an 8-byte FIFO feeding an 8N1 transmitter, with a fractional bit-rate divider.
+- **Echo FIFO:** bytes in, the same bytes back out. It's there to test the host link.
 
-## Set up your Verilog project
+The register map, command format and step-by-step bring-up are in [docs/info.md](docs/info.md).
 
-1. Add your Verilog files to the `src` folder.
-2. Edit the [info.yaml](info.yaml) and update information about your project, paying special attention to the `source_files` and `top_module` properties. If you are upgrading an existing Tiny Tapeout project, check out our [online info.yaml migration tool](https://tinytapeout.github.io/tt-yaml-upgrade-tool/).
-3. Edit [docs/info.md](docs/info.md) and add a description of your project.
-4. Adapt the testbench to your design. See [test/README.md](test/README.md) for more information.
+## Layout
 
-The GitHub action will automatically build the ASIC files using [LibreLane](https://www.zerotoasiccourse.com/terminology/librelane/).
+Screenshots go here once the first GDS build finishes. Until then, the [gds workflow](../../actions/workflows/gds.yaml) has the latest render.
 
-## Enable GitHub actions to build the results page
+## Verification
 
-- [Enabling GitHub Pages](https://tinytapeout.com/faq/#my-github-action-is-failing-on-the-pages-part)
+Everything runs in simulation on Icarus Verilog with cocotb. Here's how to run it:
 
-## Resources
+```sh
+pip install -r test/requirements.txt
+make -C test          # integration: drives the top level through its pins
+make -C test/unit     # unit: one run per leaf module
+python3 test/mutate.py   # mutation check: breaks the RTL and makes sure a test fails
+```
 
-- [FAQ](https://tinytapeout.com/faq/)
-- [Digital design lessons](https://tinytapeout.com/digital_design/)
-- [Learn how semiconductors work](https://tinytapeout.com/siliwiz/)
-- [Join the community](https://tinytapeout.com/discord)
-- [Build your design locally](https://www.tinytapeout.com/guides/local-hardening/)
+Results from the last run (Dec 16, 2026):
 
-## What next?
+| Layer | What it covers | Result |
+|---|---|---|
+| Integration | reset state, registers, aborted transactions, echo FIFO, SPI speeds, UART output | 6/6 pass |
+| Unit | sync FIFO, dual-clock FIFO (two depths), frequency counter (two widths) | 29/29 pass, 1 skipped on purpose (counter-wrap test only runs on the narrow build) |
+| Mutation | 27 deliberate bugs across the host link, registers, UART, NCO, FIFOs and counter | 27/27 caught |
 
-- [Submit your design to the next shuttle](https://app.tinytapeout.com/).
-- Edit [this README](README.md) and explain your design, how it works, and how to test it.
-- Share your project on your social network of choice:
-  - LinkedIn [#tinytapeout](https://www.linkedin.com/search/results/content/?keywords=%23tinytapeout) [@TinyTapeout](https://www.linkedin.com/company/100708654/)
-  - Mastodon [#tinytapeout](https://chaos.social/tags/tinytapeout) [@matthewvenn](https://chaos.social/@matthewvenn)
-  - X (formerly Twitter) [#tinytapeout](https://twitter.com/hashtag/tinytapeout) [@tinytapeout](https://twitter.com/tinytapeout)
-  - Bluesky [@tinytapeout.com](https://bsky.app/profile/tinytapeout.com)
- 
-  ---
+Not covered yet:
+
+- **Gate-level simulation and precheck:** these run in CI after the GDS build, which hasn't passed yet.
+- **Clock-domain crossings:** simulation can't show metastability. The dual-clock FIFO and the frequency counter need a formal proof and multi-clock timing constraints before they go into the top level. For now they're unit-tested only.
+- **Real hardware:** none of this has been on a board yet.

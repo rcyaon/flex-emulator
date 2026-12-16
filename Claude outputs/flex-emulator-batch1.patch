@@ -1,0 +1,2389 @@
+diff --git a/.github/workflows/test.yaml b/.github/workflows/test.yaml
+index 44a9a2e..85c57ac 100644
+--- a/.github/workflows/test.yaml
++++ b/.github/workflows/test.yaml
+@@ -31,6 +31,12 @@ jobs:
+           # make will return success even if the tests fail, so check results.xml for failed tests
+           python -m cocotb_tools.check_results results.xml
+ 
++      - name: Run unit tests
++        run: |
++          cd test/unit
++          make clean
++          make
++
+       - name: Test Summary
+         uses: test-summary/action@v2.4
+         with:
+diff --git a/.gitignore b/.gitignore
+index 65ffd28..7bbef4e 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -11,3 +11,6 @@ test/sim_build
+ test/__pycache__/
+ test/results.xml
+ test/gate_level_netlist.v
++test/unit/sim_build
++test/unit/__pycache__/
++test/unit/results_*.xml
+diff --git a/docs/info.md b/docs/info.md
+index ce1f04c..5a439fe 100644
+--- a/docs/info.md
++++ b/docs/info.md
+@@ -9,12 +9,60 @@ You can also include images in this folder and reference them in the markdown. E
+ 
+ ## How it works
+ 
+-Explain how your project works
++flex-emulator is a programmable protocol emulator: a chip that speaks hardware protocols from firmware
++loaded after fabrication, instead of from fixed UART, SPI or I2C blocks.
++
++**Status: bring-up skeleton.** What is on the chip so far is the plumbing the rest will hang from. The
++programmable engines, the lane front-ends with their own clocks, and the edge-started oscillator are not
++here yet.
++
++What exists today:
++
++- **Host link.** An SPI mode 0 target that turns transactions from the demo board's microcontroller into
++  register reads and writes. It is sampled by the system clock, so SCK should stay at or below one tenth
++  of the system clock (6 MHz at 60 MHz).
++- **Register file.** Identification, a scratch register, status flags, and the ports below.
++- **UART transmitter.** Bytes written to `TXDATA` go through an 8-byte FIFO and out as 8N1 on `UART_TX`.
++  The bit rate comes from a 24-bit fractional divider, `f_bit = f_clk * BAUD / 2^24`.
++- **Echo FIFO.** Bytes written to `ECHO` come back when it is read. It exists to test the host link.
++
++A host transaction is one command byte followed by any number of data bytes:
++
++| Command bit | Meaning |
++|---|---|
++| 7 | 1 = read, 0 = write |
++| 6 | 1 = address increments after each data byte, 0 = address stays (for streaming into or out of a port) |
++| 5:0 | register address |
++
++Register map (provisional, it will change as the design grows):
++
++| Address | Name | Access | Function |
++|---|---|---|---|
++| 0x00 | ID | R | 0xFE |
++| 0x01 | VERSION | R | 0x01 |
++| 0x02 | SCRATCH | RW | no function |
++| 0x03 | STATUS | R | bit 0 TX FIFO full, 1 TX FIFO empty, 2 UART busy, 3 echo has data, 4 echo full, 5 TX overflow (sticky), 6 echo overflow (sticky). Any write clears the sticky bits. |
++| 0x04 | CTRL | RW | bit 0 enables the bit-rate divider |
++| 0x08 to 0x0A | BAUD | RW | bit-rate divider increment, least significant byte first |
++| 0x0C | TXDATA | W | push a byte to the UART transmit FIFO |
++| 0x0D | ECHO | RW | write pushes, read pops (reads 0 when empty) |
+ 
+ ## How to test
+ 
+-Explain how to use your project
++With a 60 MHz clock and the design out of reset:
++
++1. Read register 0x00 over the host link (send `0x80`, then clock out one byte). It returns `0xFE`.
++2. Write a few bytes to `ECHO` (command `0x0D`) and read them back (command `0x8D`). They return in order.
++3. Set the bit rate: for 115200 baud at 60 MHz write `0xD4 0x7D 0x00` starting at `BAUD` (command `0x48`).
++4. Write `0x01` to `CTRL` (command `0x04`), then write bytes to `TXDATA` (command `0x0C`). They appear
++   on `UART_TX`, the pin Tiny Tapeout's recommended pinout uses for the board's USB serial bridge.
++
++The simulation tests in `test/` run the same steps through the pins.
+ 
+ ## External hardware
+ 
+-List external hardware used in your project (e.g. PMOD, LED display, etc), if any
++None for the bring-up tests: the demo board's microcontroller drives the host link and can bridge the
++UART to USB.
++
++The pin assignment is provisional. `ui_in[0]`, `ui_in[1]` and `ui_in[2]` still have to be checked against
++which microcontroller pins can drive SPI on the demo board.
+diff --git a/info.yaml b/info.yaml
+index 3fa5928..71c7e36 100644
+--- a/info.yaml
++++ b/info.yaml
+@@ -1,31 +1,38 @@
+ # Tiny Tapeout project information
+ project:
+-  title:        ""      # Project title
+-  author:       ""      # Your name
++  title:        "flex-emulator"      # Project title
++  author:       "Lena Conde Araujo"      # Your name
+   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
+-  description:  ""      # One line description of what your project does
++  description:  "Programmable protocol emulator with per-lane clocking (work in progress)"      # One line description of what your project does
+   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
+-  clock_hz:     0       # Clock frequency in Hz (or 0 if not applicable)
++  clock_hz:     60000000       # Clock frequency in Hz (or 0 if not applicable)
+ 
+   # How many tiles your design occupies? A single tile is about 202x155 uM.
+   tiles: "8x4"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
+ 
+   # Your top module name must start with "tt_um_". Make it unique by including your github username:
+-  top_module:  "tt_um_example"
++  top_module:  "tt_um_rcyaon_flex_emulator"
+ 
+   # List your project's source files here.
+   # Source files must be in ./src and you must list each source file separately, one per line.
+   # Don't forget to also update `PROJECT_SOURCES` in test/Makefile.
+   source_files:
+     - "project.v"
++    - "fe_reset_sync.v"
++    - "fe_sync.v"
++    - "fe_spi_host.v"
++    - "fe_regs.v"
++    - "fe_tick_nco.v"
++    - "fe_fifo_sync.v"
++    - "fe_uart_tx.v"
+ 
+ # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
+ # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
+ pinout:
+   # Inputs
+-  ui[0]: ""
+-  ui[1]: ""
+-  ui[2]: ""
++  ui[0]: "HOST_SCK"
++  ui[1]: "HOST_CS_N"
++  ui[2]: "HOST_MOSI"
+   ui[3]: ""
+   ui[4]: ""
+   ui[5]: ""
+@@ -33,11 +40,11 @@ pinout:
+   ui[7]: ""
+ 
+   # Outputs
+-  uo[0]: ""
++  uo[0]: "HOST_MISO"
+   uo[1]: ""
+   uo[2]: ""
+   uo[3]: ""
+-  uo[4]: ""
++  uo[4]: "UART_TX"
+   uo[5]: ""
+   uo[6]: ""
+   uo[7]: ""
+diff --git a/src/config.json b/src/config.json
+index e19276d..cb7f3cf 100644
+--- a/src/config.json
++++ b/src/config.json
+@@ -17,7 +17,7 @@
+ 
+   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
+   "//": "The value is in nanoseconds, so 20ns == 50MHz.",
+-  "CLOCK_PERIOD": 20,
++  "CLOCK_PERIOD": 16.6,
+ 
+   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
+   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
+diff --git a/src/fe_fifo_async.v b/src/fe_fifo_async.v
+new file mode 100644
+index 0000000..09c71d3
+--- /dev/null
++++ b/src/fe_fifo_async.v
+@@ -0,0 +1,118 @@
++/*
++ * flex-emulator: dual-clock FIFO
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++`default_nettype none
++
++// Dual-clock FIFO with gray-coded pointers (the usual Cummings arrangement):
++// each side keeps a binary and a gray pointer, the gray pointers cross through
++// two-flop synchronizers, and full/empty are registered on their own side.
++//
++// Things to know before using it between a lane clock and the core:
++//
++//  * Both sides must be reset together (wrst_n and rrst_n low at the same
++//    time).  Resetting one side alone corrupts the pointers.
++//  * A stopped clock is fine.  If wclk stops, everything already written stays
++//    readable.  When a stopped side restarts, its full/empty flag is stale for
++//    two or three of its own cycles, always in the safe direction (it may
++//    report full or empty when it no longer is, never the reverse).
++//  * rd_data is read straight out of flops that live in the write domain.
++//    That is safe because a word is written at least two rclk edges before
++//    the read side can see it, but the path must be cut in the SDC (the two
++//    clocks are asynchronous).
++module fe_fifo_async #(
++    parameter WIDTH      = 8,
++    parameter LOG2_DEPTH = 3   // depth = 2**LOG2_DEPTH, minimum 2
++) (
++    input  wire             wclk,
++    input  wire             wrst_n,
++    input  wire             wr_valid,
++    output wire             wr_ready,
++    input  wire [WIDTH-1:0] wr_data,
++
++    input  wire             rclk,
++    input  wire             rrst_n,
++    output wire             rd_valid,
++    input  wire             rd_ready,
++    output wire [WIDTH-1:0] rd_data
++);
++
++  localparam DEPTH = 1 << LOG2_DEPTH;
++  localparam PW = LOG2_DEPTH + 1;  // pointer width, one wrap bit on top
++  // Full is "gray pointers equal except for the top two bits".
++  localparam [PW-1:0] FULL_MASK = 3 << (PW - 2);
++
++  reg  [WIDTH*DEPTH-1:0] mem;
++
++  // ---------------------------------------------------------------- write side
++  reg  [         PW-1:0] wbin;
++  reg  [         PW-1:0] wgray;
++  reg                    wfull;
++  wire [         PW-1:0] rgray_w;  // read pointer as seen from wclk
++
++  wire                   do_wr = wr_valid && !wfull;
++  wire [         PW-1:0] wbin_nxt = wbin + {{(PW - 1) {1'b0}}, do_wr};
++  wire [         PW-1:0] wgray_nxt = wbin_nxt ^ (wbin_nxt >> 1);
++
++  assign wr_ready = !wfull;
++
++  always @(posedge wclk or negedge wrst_n) begin
++    if (!wrst_n) begin
++      mem   <= {(WIDTH * DEPTH) {1'b0}};
++      wbin  <= {PW{1'b0}};
++      wgray <= {PW{1'b0}};
++      wfull <= 1'b0;
++    end else begin
++      wbin  <= wbin_nxt;
++      wgray <= wgray_nxt;
++      wfull <= (wgray_nxt == (rgray_w ^ FULL_MASK));
++      if (do_wr) mem[wbin[LOG2_DEPTH-1:0]*WIDTH+:WIDTH] <= wr_data;
++    end
++  end
++
++  // ----------------------------------------------------------------- read side
++  reg  [PW-1:0] rbin;
++  reg  [PW-1:0] rgray;
++  reg           rempty;
++  wire [PW-1:0] wgray_r;  // write pointer as seen from rclk
++
++  wire          do_rd = rd_ready && !rempty;
++  wire [PW-1:0] rbin_nxt = rbin + {{(PW - 1) {1'b0}}, do_rd};
++  wire [PW-1:0] rgray_nxt = rbin_nxt ^ (rbin_nxt >> 1);
++
++  assign rd_valid = !rempty;
++  assign rd_data  = mem[rbin[LOG2_DEPTH-1:0]*WIDTH+:WIDTH];
++
++  always @(posedge rclk or negedge rrst_n) begin
++    if (!rrst_n) begin
++      rbin   <= {PW{1'b0}};
++      rgray  <= {PW{1'b0}};
++      rempty <= 1'b1;
++    end else begin
++      rbin   <= rbin_nxt;
++      rgray  <= rgray_nxt;
++      rempty <= (rgray_nxt == wgray_r);
++    end
++  end
++
++  // ------------------------------------------------------------ pointer crossing
++  fe_sync #(
++      .WIDTH(PW)
++  ) u_r2w (
++      .clk  (wclk),
++      .rst_n(wrst_n),
++      .d    (rgray),
++      .q    (rgray_w)
++  );
++
++  fe_sync #(
++      .WIDTH(PW)
++  ) u_w2r (
++      .clk  (rclk),
++      .rst_n(rrst_n),
++      .d    (wgray),
++      .q    (wgray_r)
++  );
++
++endmodule
+diff --git a/src/fe_fifo_sync.v b/src/fe_fifo_sync.v
+new file mode 100644
+index 0000000..5d5fe22
+--- /dev/null
++++ b/src/fe_fifo_sync.v
+@@ -0,0 +1,59 @@
++/*
++ * flex-emulator: single-clock FIFO
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++`default_nettype none
++
++// Flop-based FIFO with first-word fall-through: rd_data is the head whenever
++// rd_valid is high, and rd_ready pops it.
++//
++// The storage is reset on purpose.  Every flop in the CMOS5L library has a
++// reset pin, so un-reset storage saves no area: the pin just gets tied off.
++module fe_fifo_sync #(
++    parameter WIDTH      = 8,
++    parameter LOG2_DEPTH = 3   // depth = 2**LOG2_DEPTH, minimum 1
++) (
++    input  wire                clk,
++    input  wire                rst_n,
++
++    input  wire                wr_valid,
++    output wire                wr_ready,
++    input  wire [   WIDTH-1:0] wr_data,
++
++    output wire                rd_valid,
++    input  wire                rd_ready,
++    output wire [   WIDTH-1:0] rd_data,
++
++    output wire [LOG2_DEPTH:0] level      // entries in use, 0 .. depth
++);
++
++  localparam DEPTH = 1 << LOG2_DEPTH;
++
++  reg  [WIDTH*DEPTH-1:0] mem;
++  reg  [   LOG2_DEPTH:0] wptr;
++  reg  [   LOG2_DEPTH:0] rptr;
++
++  wire                   do_wr = wr_valid && wr_ready;
++  wire                   do_rd = rd_valid && rd_ready;
++
++  assign level    = wptr - rptr;
++  assign wr_ready = !level[LOG2_DEPTH];
++  assign rd_valid = (wptr != rptr);
++  assign rd_data  = mem[rptr[LOG2_DEPTH-1:0]*WIDTH+:WIDTH];
++
++  always @(posedge clk or negedge rst_n) begin
++    if (!rst_n) begin
++      mem  <= {(WIDTH * DEPTH) {1'b0}};
++      wptr <= {(LOG2_DEPTH + 1) {1'b0}};
++      rptr <= {(LOG2_DEPTH + 1) {1'b0}};
++    end else begin
++      if (do_wr) begin
++        mem[wptr[LOG2_DEPTH-1:0]*WIDTH+:WIDTH] <= wr_data;
++        wptr                                   <= wptr + 1'b1;
++      end
++      if (do_rd) rptr <= rptr + 1'b1;
++    end
++  end
++
++endmodule
+diff --git a/src/fe_freq_counter.v b/src/fe_freq_counter.v
+new file mode 100644
+index 0000000..0575b9a
+--- /dev/null
++++ b/src/fe_freq_counter.v
+@@ -0,0 +1,117 @@
++/*
++ * flex-emulator: frequency counter
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++`default_nettype none
++
++// Counts rising edges of clk_meas during a gate of gate_len cycles of clk.
++//
++//     f_meas = count * f_clk / gate_len        (count is exact to +/-1)
++//
++// This is how the on-chip oscillators get calibrated against the crystal: the
++// host starts a measurement, reads count, and adjusts the tuning code.
++//
++// How it crosses domains: a free-running counter in the clk_meas domain is
++// exported in gray code, synchronized into clk, and sampled at both ends of
++// the gate.  The synchronizer delay is the same for both samples, so it
++// cancels.  The counter wraps, which is harmless as long as fewer than
++// 2**CNT_W edges fall inside one gate.
++//
++// Start-up: the clk_meas domain has its own reset synchronizer, so it leaves
++// reset on the second clk_meas edge after rst_n rises.  Edges before that are
++// not counted.  Let the measured clock run for a few cycles after reset
++// before trusting a result.
++module fe_freq_counter #(
++    parameter CNT_W  = 20,
++    parameter GATE_W = 16
++) (
++    input  wire              clk,       // reference clock
++    input  wire              rst_n,
++    input  wire              clk_meas,  // clock under measurement, asynchronous to clk
++
++    input  wire              start,     // one-cycle pulse; ignored while busy
++    input  wire [GATE_W-1:0] gate_len,  // gate length in clk cycles, 0 means 2**GATE_W
++    output reg               busy,
++    output reg               done,      // count is valid; cleared by the next start
++    output reg  [ CNT_W-1:0] count
++);
++
++  // ------------------------------------------------------- clk_meas domain
++  wire             m_rst_n;
++  reg  [CNT_W-1:0] m_bin;
++  reg  [CNT_W-1:0] m_gray;
++  wire [CNT_W-1:0] m_bin_nxt = m_bin + {{(CNT_W - 1) {1'b0}}, 1'b1};
++
++  fe_reset_sync u_mrst (
++      .clk   (clk_meas),
++      .arst_n(rst_n),
++      .rst_n (m_rst_n)
++  );
++
++  always @(posedge clk_meas or negedge m_rst_n) begin
++    if (!m_rst_n) begin
++      m_bin  <= {CNT_W{1'b0}};
++      m_gray <= {CNT_W{1'b0}};
++    end else begin
++      m_bin  <= m_bin_nxt;
++      m_gray <= m_bin_nxt ^ (m_bin_nxt >> 1);
++    end
++  end
++
++  // ------------------------------------------------------------ clk domain
++  wire [CNT_W-1:0] gray_s;
++
++  fe_sync #(
++      .WIDTH(CNT_W)
++  ) u_sync (
++      .clk  (clk),
++      .rst_n(rst_n),
++      .d    (m_gray),
++      .q    (gray_s)
++  );
++
++  // gray to binary
++  reg [CNT_W-1:0] bin_c;
++  integer         i;
++  always @* begin
++    bin_c[CNT_W-1] = gray_s[CNT_W-1];
++    for (i = CNT_W - 2; i >= 0; i = i - 1) bin_c[i] = bin_c[i+1] ^ gray_s[i];
++  end
++
++  localparam [GATE_W-1:0] GATE_ONE = {{(GATE_W - 1) {1'b0}}, 1'b1};
++
++  reg [ CNT_W-1:0] bin_r;
++  reg [ CNT_W-1:0] snap;
++  reg [GATE_W-1:0] gate_cnt;
++
++  always @(posedge clk or negedge rst_n) begin
++    if (!rst_n) begin
++      bin_r    <= {CNT_W{1'b0}};
++      snap     <= {CNT_W{1'b0}};
++      gate_cnt <= {GATE_W{1'b0}};
++      busy     <= 1'b0;
++      done     <= 1'b0;
++      count    <= {CNT_W{1'b0}};
++    end else begin
++      bin_r <= bin_c;
++      if (!busy) begin
++        if (start) begin
++          snap     <= bin_r;
++          gate_cnt <= gate_len;
++          busy     <= 1'b1;
++          done     <= 1'b0;
++        end
++      end else begin
++        gate_cnt <= gate_cnt - GATE_ONE;
++        if (gate_cnt == GATE_ONE) begin
++          // exactly gate_len cycles after snap was taken
++          count <= bin_r - snap;
++          busy  <= 1'b0;
++          done  <= 1'b1;
++        end
++      end
++    end
++  end
++
++endmodule
+diff --git a/src/fe_regs.v b/src/fe_regs.v
+new file mode 100644
+index 0000000..667c3b8
+--- /dev/null
++++ b/src/fe_regs.v
+@@ -0,0 +1,131 @@
++/*
++ * flex-emulator: host register file (bring-up version)
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++`default_nettype none
++
++// Register map, v0.  This will grow and move as the engines arrive; the
++// integration test and docs/info.md are the two other places that know it.
++//
++//   0x00 ID       R   0xFE
++//   0x01 VERSION  R   0x01
++//   0x02 SCRATCH  RW  no function
++//   0x03 STATUS   R   [0] tx fifo full     [1] tx fifo empty   [2] uart busy
++//                     [3] echo has data    [4] echo full
++//                     [5] tx overflow      [6] echo overflow   (sticky)
++//                 W   any write clears the sticky bits
++//   0x04 CTRL     RW  [0] bit-rate tick enable
++//   0x08 BAUD0    RW  tick increment [7:0]     f_bit = f_clk * BAUD / 2**24
++//   0x09 BAUD1    RW  tick increment [15:8]
++//   0x0A BAUD2    RW  tick increment [23:16]
++//   0x0C TXDATA   W   push a byte to the UART transmit FIFO
++//   0x0D ECHO     RW  write pushes to the echo FIFO, read pops it (0 if empty)
++module fe_regs (
++    input  wire        clk,
++    input  wire        rst_n,
++
++    // host bus, see fe_spi_host
++    input  wire [ 5:0] addr,
++    input  wire [ 7:0] wdata,
++    input  wire        wr,
++    input  wire        fetch,
++    input  wire        rd,
++    output reg  [ 7:0] rdata,
++
++    // bit-rate tick
++    output reg         nco_en,
++    output reg  [23:0] nco_inc,
++
++    // UART transmit FIFO (data is wdata)
++    output wire        tx_push,
++    input  wire        tx_full,
++    input  wire        tx_empty,
++    input  wire        uart_busy,
++
++    // echo FIFO (push data is wdata)
++    output wire        echo_push,
++    input  wire        echo_full,
++    output wire        echo_pop,
++    input  wire [ 7:0] echo_head,
++    input  wire        echo_valid
++);
++
++  localparam [5:0] A_ID = 6'h00;
++  localparam [5:0] A_VERSION = 6'h01;
++  localparam [5:0] A_SCRATCH = 6'h02;
++  localparam [5:0] A_STATUS = 6'h03;
++  localparam [5:0] A_CTRL = 6'h04;
++  localparam [5:0] A_BAUD0 = 6'h08;
++  localparam [5:0] A_BAUD1 = 6'h09;
++  localparam [5:0] A_BAUD2 = 6'h0A;
++  localparam [5:0] A_TXDATA = 6'h0C;
++  localparam [5:0] A_ECHO = 6'h0D;
++
++  localparam [7:0] ID_VALUE = 8'hFE;
++  localparam [7:0] VERSION_VALUE = 8'h01;
++
++  reg [7:0] scratch;
++  reg       tx_ovf;
++  reg       echo_ovf;
++  // The byte last fetched from ECHO was real data.  Today only the host can
++  // push to the echo FIFO, so this can never disagree with echo_valid; it is
++  // here because the receive FIFOs that replace the echo FIFO will be filled
++  // by an engine while the host is reading.
++  reg       echo_fetched;
++
++  // A push into a full FIFO is dropped by the FIFO itself; here it only sets
++  // the sticky overflow flag.
++  assign tx_push   = wr && (addr == A_TXDATA);
++  assign echo_push = wr && (addr == A_ECHO);
++  // Pop only what was actually handed to the host (see fe_spi_host).  rd
++  // always follows a fetch of the same address, and echo_fetched is only set
++  // by a fetch of ECHO, so the address needs no second check here.
++  assign echo_pop  = rd && echo_fetched;
++
++  always @(posedge clk or negedge rst_n) begin
++    if (!rst_n) begin
++      scratch      <= 8'h00;
++      nco_en       <= 1'b0;
++      nco_inc      <= 24'd0;
++      tx_ovf       <= 1'b0;
++      echo_ovf     <= 1'b0;
++      echo_fetched <= 1'b0;
++    end else begin
++      if (fetch) echo_fetched <= (addr == A_ECHO) && echo_valid;
++
++      if (wr) begin
++        case (addr)
++          A_SCRATCH: scratch <= wdata;
++          A_STATUS: begin
++            tx_ovf   <= 1'b0;
++            echo_ovf <= 1'b0;
++          end
++          A_CTRL:    nco_en <= wdata[0];
++          A_BAUD0:   nco_inc[7:0] <= wdata;
++          A_BAUD1:   nco_inc[15:8] <= wdata;
++          A_BAUD2:   nco_inc[23:16] <= wdata;
++          A_TXDATA:  if (tx_full) tx_ovf <= 1'b1;
++          A_ECHO:    if (echo_full) echo_ovf <= 1'b1;
++          default:   ;
++        endcase
++      end
++    end
++  end
++
++  always @* begin
++    case (addr)
++      A_ID:      rdata = ID_VALUE;
++      A_VERSION: rdata = VERSION_VALUE;
++      A_SCRATCH: rdata = scratch;
++      A_STATUS:  rdata = {1'b0, echo_ovf, tx_ovf, echo_full, echo_valid, uart_busy, tx_empty, tx_full};
++      A_CTRL:    rdata = {7'd0, nco_en};
++      A_BAUD0:   rdata = nco_inc[7:0];
++      A_BAUD1:   rdata = nco_inc[15:8];
++      A_BAUD2:   rdata = nco_inc[23:16];
++      A_ECHO:    rdata = echo_valid ? echo_head : 8'h00;
++      default:   rdata = 8'h00;
++    endcase
++  end
++
++endmodule
+diff --git a/src/fe_reset_sync.v b/src/fe_reset_sync.v
+new file mode 100644
+index 0000000..a65bc13
+--- /dev/null
++++ b/src/fe_reset_sync.v
+@@ -0,0 +1,29 @@
++/*
++ * flex-emulator: reset synchronizer
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++`default_nettype none
++
++// Asynchronous assert, synchronous release.
++//
++// The release needs two clk edges.  A domain whose clock can be stopped (a
++// pin clock, the edge-started oscillator) stays in reset until its clock
++// runs, so do not use this in front of logic that must catch the very first
++// edge of such a clock.
++module fe_reset_sync (
++    input  wire clk,
++    input  wire arst_n,
++    output wire rst_n
++);
++
++  (* keep *) reg [1:0] ff;
++
++  always @(posedge clk or negedge arst_n) begin
++    if (!arst_n) ff <= 2'b00;
++    else ff <= {ff[0], 1'b1};
++  end
++
++  assign rst_n = ff[1];
++
++endmodule
+diff --git a/src/fe_spi_host.v b/src/fe_spi_host.v
+new file mode 100644
+index 0000000..efabe18
+--- /dev/null
++++ b/src/fe_spi_host.v
+@@ -0,0 +1,159 @@
++/*
++ * flex-emulator: host link (SPI to register bus)
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++`default_nettype none
++
++// SPI mode 0 target, MSB first, sampled by clk.  The demo board's
++// microcontroller is the controller.
++//
++// A transaction is one command byte followed by any number of data bytes:
++//
++//     bit 7    1 = read, 0 = write
++//     bit 6    1 = address increments after each data byte
++//              0 = address stays put (stream into or out of a FIFO port)
++//     bits 5:0 register address
++//
++// Speed: the pins are oversampled, and MISO changes two to three clk cycles
++// after the SCK edge that caused it.  The logic works up to f_clk / 8, but the
++// pads add roughly 10 ns on top, so keep SCK at or below f_clk / 10.
++//
++// Read side effects: the bus fetches a byte one SPI bit before the controller
++// starts clocking it out, because it has to.  If the controller then stops,
++// that byte was never delivered.  So fetching (bus_fetch) has no side
++// effects, and bus_rd fires only once the controller has clocked the first
++// bit of that byte.  A register with a read side effect (a FIFO pop) uses
++// bus_rd, not bus_fetch.
++module fe_spi_host (
++    input  wire       clk,
++    input  wire       rst_n,
++
++    // SPI pins, asynchronous to clk
++    input  wire       sck,
++    input  wire       cs_n,
++    input  wire       mosi,
++    output reg        miso,
++
++    // register bus, synchronous to clk
++    output wire [5:0] bus_addr,
++    output wire [7:0] bus_wdata,
++    output wire       bus_wr,     // one cycle: write bus_wdata to bus_addr
++    output wire       bus_fetch,  // one cycle: bus_rdata is sampled now, no side effects
++    output wire       bus_rd,     // one cycle: the fetched byte is being delivered
++    input  wire [7:0] bus_rdata   // combinational function of bus_addr
++);
++
++  // ----------------------------------------------------------- pin sampling
++  wire sck_s;
++  wire cs_n_s;
++  wire mosi_s;
++
++  fe_sync #(
++      .WIDTH    (3),
++      .RESET_VAL(3'b010)  // sck low, cs_n high, mosi low
++  ) u_sync (
++      .clk  (clk),
++      .rst_n(rst_n),
++      .d    ({sck, cs_n, mosi}),
++      .q    ({sck_s, cs_n_s, mosi_s})
++  );
++
++  reg sck_d;
++  always @(posedge clk or negedge rst_n) begin
++    if (!rst_n) sck_d <= 1'b0;
++    else sck_d <= sck_s;
++  end
++
++  wire       active = !cs_n_s;
++  wire       sck_rise = active && sck_s && !sck_d;
++  wire       sck_fall = active && !sck_s && sck_d;
++
++  // ------------------------------------------------------------ transaction
++  reg  [2:0] bitcnt;
++  reg  [6:0] rx;
++  reg        in_data;  // command byte received
++  reg        rw;
++  reg        inc;
++  reg  [5:0] addr;
++  reg  [7:0] wdata;
++  reg  [7:0] tx_sr;
++  reg        wr_p;
++  reg        fetch_p;
++  reg        rd_p;
++
++  wire [7:0] byte_in = {rx, mosi_s};
++  wire       byte_done = sck_rise && (bitcnt == 3'd7);
++  wire       byte_first = sck_rise && (bitcnt == 3'd0);
++
++  assign bus_addr  = addr;
++  assign bus_wdata = wdata;
++  assign bus_wr    = wr_p;
++  assign bus_fetch = fetch_p;
++  assign bus_rd    = rd_p;
++
++  always @(posedge clk or negedge rst_n) begin
++    if (!rst_n) begin
++      bitcnt  <= 3'd0;
++      rx      <= 7'd0;
++      in_data <= 1'b0;
++      rw      <= 1'b0;
++      inc     <= 1'b0;
++      addr    <= 6'd0;
++      wdata   <= 8'd0;
++      tx_sr   <= 8'd0;
++      wr_p    <= 1'b0;
++      fetch_p <= 1'b0;
++      rd_p    <= 1'b0;
++      miso    <= 1'b0;
++    end else begin
++      wr_p    <= 1'b0;
++      fetch_p <= 1'b0;
++      rd_p    <= 1'b0;
++
++      if (!active) begin
++        bitcnt  <= 3'd0;
++        in_data <= 1'b0;
++        rw      <= 1'b0;
++        inc     <= 1'b0;
++        tx_sr   <= 8'd0;
++        miso    <= 1'b0;
++      end else begin
++        if (sck_rise) begin
++          rx     <= byte_in[6:0];
++          bitcnt <= bitcnt + 3'd1;
++        end
++
++        // The controller has sampled the first bit of a read byte.
++        if (byte_first && in_data && rw) rd_p <= 1'b1;
++
++        if (byte_done) begin
++          if (!in_data) begin
++            in_data <= 1'b1;
++            rw      <= byte_in[7];
++            inc     <= byte_in[6];
++            addr    <= byte_in[5:0];
++            fetch_p <= byte_in[7];
++          end else if (!rw) begin
++            wdata <= byte_in;
++            wr_p  <= 1'b1;
++          end else begin
++            addr    <= addr + {5'd0, inc};
++            fetch_p <= 1'b1;
++          end
++        end
++
++        // Write address moves on after the write strobe has gone out.
++        if (wr_p && inc) addr <= addr + 6'd1;
++
++        if (fetch_p) tx_sr <= bus_rdata;
++
++        if (sck_fall) begin
++          miso  <= tx_sr[7];
++          tx_sr <= {tx_sr[6:0], 1'b0};
++        end
++      end
++    end
++  end
++
++endmodule
+diff --git a/src/fe_sync.v b/src/fe_sync.v
+new file mode 100644
+index 0000000..44e1d93
+--- /dev/null
++++ b/src/fe_sync.v
+@@ -0,0 +1,34 @@
++/*
++ * flex-emulator: flop synchronizer
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++`default_nettype none
++
++// STAGES-flop synchronizer for a WIDTH-bit bus.
++//
++// Every bit is synchronized on its own, so a bus wider than one bit is only
++// safe if it changes one bit at a time (gray code) or if its bits are used
++// independently of each other.
++module fe_sync #(
++    parameter             WIDTH     = 1,
++    parameter             STAGES    = 2,
++    parameter [WIDTH-1:0] RESET_VAL = {WIDTH{1'b0}}
++) (
++    input  wire             clk,
++    input  wire             rst_n,
++    input  wire [WIDTH-1:0] d,
++    output wire [WIDTH-1:0] q
++);
++
++  // ff[WIDTH-1:0] is the first (metastable) stage, the top slice is the output.
++  (* keep *) reg [WIDTH*STAGES-1:0] ff;
++
++  always @(posedge clk or negedge rst_n) begin
++    if (!rst_n) ff <= {STAGES{RESET_VAL}};
++    else ff <= {ff[WIDTH*(STAGES-1)-1:0], d};
++  end
++
++  assign q = ff[WIDTH*STAGES-1-:WIDTH];
++
++endmodule
+diff --git a/src/fe_tick_nco.v b/src/fe_tick_nco.v
+new file mode 100644
+index 0000000..f9ff4f4
+--- /dev/null
++++ b/src/fe_tick_nco.v
+@@ -0,0 +1,41 @@
++/*
++ * flex-emulator: fractional tick generator
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++`default_nettype none
++
++// Phase accumulator.  tick pulses for one clk cycle at an average rate of
++//
++//     f_tick = f_clk * inc / 2**W
++//
++// so the rate is set in steps of f_clk / 2**W (3.6 Hz at 60 MHz, W = 24).
++// Individual ticks land on the clk grid, so each one can be up to one clk
++// period late; the error does not accumulate.
++module fe_tick_nco #(
++    parameter W = 24
++) (
++    input  wire         clk,
++    input  wire         rst_n,
++    input  wire         en,    // low holds the phase at zero
++    input  wire [W-1:0] inc,
++    output reg          tick
++);
++
++  reg  [W-1:0] acc;
++  wire [  W:0] sum = {1'b0, acc} + {1'b0, inc};
++
++  always @(posedge clk or negedge rst_n) begin
++    if (!rst_n) begin
++      acc  <= {W{1'b0}};
++      tick <= 1'b0;
++    end else if (!en) begin
++      acc  <= {W{1'b0}};
++      tick <= 1'b0;
++    end else begin
++      acc  <= sum[W-1:0];
++      tick <= sum[W];
++    end
++  end
++
++endmodule
+diff --git a/src/fe_uart_tx.v b/src/fe_uart_tx.v
+new file mode 100644
+index 0000000..a8a0893
+--- /dev/null
++++ b/src/fe_uart_tx.v
+@@ -0,0 +1,68 @@
++/*
++ * flex-emulator: bring-up UART transmitter
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++`default_nettype none
++
++// 8N1 transmitter driven by an external bit-rate tick.
++//
++// This is scaffolding: a known-good way to get bytes out of a pin before the
++// programmable engines exist, and a reference to compare engine firmware
++// against afterwards.
++//
++// A one-byte holding register sits in front of the shifter, so back-to-back
++// bytes go out with exactly one stop bit.
++module fe_uart_tx (
++    input  wire       clk,
++    input  wire       rst_n,
++    input  wire       tick,   // one pulse per bit time
++    input  wire       valid,
++    output wire       ready,
++    input  wire [7:0] data,
++    output reg        txd,
++    output wire       busy    // a byte is waiting or a frame is on the wire
++);
++
++  reg [7:0] hold;
++  reg       pending;
++  reg [8:0] sr;       // data bits then stop bit, LSB first
++  reg [3:0] cnt;      // bit times left in the current frame, 0 = idle
++
++  assign ready = !pending;
++  assign busy  = pending || (cnt != 4'd0);
++
++  always @(posedge clk or negedge rst_n) begin
++    if (!rst_n) begin
++      hold    <= 8'h00;
++      pending <= 1'b0;
++      sr      <= 9'h1FF;
++      cnt     <= 4'd0;
++      txd     <= 1'b1;
++    end else begin
++      if (valid && !pending) begin
++        hold    <= data;
++        pending <= 1'b1;
++      end
++
++      if (tick) begin
++        if (cnt > 4'd1) begin
++          // next data bit, or the stop bit when cnt == 2
++          txd <= sr[0];
++          sr  <= {1'b1, sr[8:1]};
++          cnt <= cnt - 4'd1;
++        end else if (pending) begin
++          // start bit; the stop bit of the previous frame (if any) just ended
++          txd     <= 1'b0;
++          sr      <= {1'b1, hold};
++          cnt     <= 4'd10;
++          pending <= 1'b0;
++        end else begin
++          txd <= 1'b1;
++          cnt <= 4'd0;
++        end
++      end
++    end
++  end
++
++endmodule
+diff --git a/src/project.v b/src/project.v
+index cd6f740..fab01af 100644
+--- a/src/project.v
++++ b/src/project.v
+@@ -1,11 +1,20 @@
+ /*
+- * Copyright (c) 2024 Your Name
++ * flex-emulator: top level (bring-up skeleton)
+  * SPDX-License-Identifier: Apache-2.0
+  */
+ 
+ `default_nettype none
+ 
+-module tt_um_example (
++// What is here so far: the host link, its register file, a UART transmitter
++// fed from a FIFO, and an echo FIFO for testing the host link.  One clock
++// domain.  The engines, the lanes and the second clock domain come next.
++//
++// Pin map (provisional, see docs/info.md):
++//   ui_in[0]   host SCK        uo_out[0]  host MISO
++//   ui_in[1]   host CS_N       uo_out[4]  UART TX
++//   ui_in[2]   host MOSI
++//   uio[7:0]   reserved for the protocol pins, inputs for now
++module tt_um_rcyaon_flex_emulator (
+     input  wire [7:0] ui_in,    // Dedicated inputs
+     output wire [7:0] uo_out,   // Dedicated outputs
+     input  wire [7:0] uio_in,   // IOs: Input path
+@@ -16,12 +25,139 @@ module tt_um_example (
+     input  wire       rst_n     // reset_n - low to reset
+ );
+ 
+-  // All output pins must be assigned. If not used, assign to 0.
+-  assign uo_out  = ui_in + uio_in;  // Example: ou_out is the sum of ui_in and uio_in
+-  assign uio_out = 0;
+-  assign uio_oe  = 0;
++  // ------------------------------------------------------------------ reset
++  wire rst_sync_n;
++
++  fe_reset_sync u_rst (
++      .clk   (clk),
++      .arst_n(rst_n),
++      .rst_n (rst_sync_n)
++  );
++
++  // -------------------------------------------------------------- host link
++  wire [5:0] bus_addr;
++  wire [7:0] bus_wdata;
++  wire [7:0] bus_rdata;
++  wire       bus_wr;
++  wire       bus_fetch;
++  wire       bus_rd;
++  wire       host_miso;
++
++  fe_spi_host u_host (
++      .clk      (clk),
++      .rst_n    (rst_sync_n),
++      .sck      (ui_in[0]),
++      .cs_n     (ui_in[1]),
++      .mosi     (ui_in[2]),
++      .miso     (host_miso),
++      .bus_addr (bus_addr),
++      .bus_wdata(bus_wdata),
++      .bus_wr   (bus_wr),
++      .bus_fetch(bus_fetch),
++      .bus_rd   (bus_rd),
++      .bus_rdata(bus_rdata)
++  );
++
++  // -------------------------------------------------------------- registers
++  wire        nco_en;
++  wire [23:0] nco_inc;
++  wire        tx_push;
++  wire        tx_wr_ready;
++  wire        tx_rd_valid;
++  wire        uart_busy;
++  wire        echo_push;
++  wire        echo_wr_ready;
++  wire        echo_pop;
++  wire [ 7:0] echo_head;
++  wire        echo_valid;
++
++  fe_regs u_regs (
++      .clk       (clk),
++      .rst_n     (rst_sync_n),
++      .addr      (bus_addr),
++      .wdata     (bus_wdata),
++      .wr        (bus_wr),
++      .fetch     (bus_fetch),
++      .rd        (bus_rd),
++      .rdata     (bus_rdata),
++      .nco_en    (nco_en),
++      .nco_inc   (nco_inc),
++      .tx_push   (tx_push),
++      .tx_full   (!tx_wr_ready),
++      .tx_empty  (!tx_rd_valid),
++      .uart_busy (uart_busy),
++      .echo_push (echo_push),
++      .echo_full (!echo_wr_ready),
++      .echo_pop  (echo_pop),
++      .echo_head (echo_head),
++      .echo_valid(echo_valid)
++  );
++
++  // ------------------------------------------------------------ UART TX path
++  wire       bit_tick;
++  wire [7:0] tx_data;
++  wire       uart_ready;
++  wire       uart_txd;
++
++  fe_tick_nco #(
++      .W(24)
++  ) u_nco (
++      .clk  (clk),
++      .rst_n(rst_sync_n),
++      .en   (nco_en),
++      .inc  (nco_inc),
++      .tick (bit_tick)
++  );
++
++  /* verilator lint_off PINCONNECTEMPTY */
++  fe_fifo_sync #(
++      .WIDTH     (8),
++      .LOG2_DEPTH(3)
++  ) u_tx_fifo (
++      .clk     (clk),
++      .rst_n   (rst_sync_n),
++      .wr_valid(tx_push),
++      .wr_ready(tx_wr_ready),
++      .wr_data (bus_wdata),
++      .rd_valid(tx_rd_valid),
++      .rd_ready(uart_ready),
++      .rd_data (tx_data),
++      .level   ()
++  );
++
++  fe_fifo_sync #(
++      .WIDTH     (8),
++      .LOG2_DEPTH(3)
++  ) u_echo_fifo (
++      .clk     (clk),
++      .rst_n   (rst_sync_n),
++      .wr_valid(echo_push),
++      .wr_ready(echo_wr_ready),
++      .wr_data (bus_wdata),
++      .rd_valid(echo_valid),
++      .rd_ready(echo_pop),
++      .rd_data (echo_head),
++      .level   ()
++  );
++  /* verilator lint_on PINCONNECTEMPTY */
++
++  fe_uart_tx u_uart_tx (
++      .clk  (clk),
++      .rst_n(rst_sync_n),
++      .tick (bit_tick),
++      .valid(tx_rd_valid),
++      .ready(uart_ready),
++      .data (tx_data),
++      .txd  (uart_txd),
++      .busy (uart_busy)
++  );
++
++  // ------------------------------------------------------------------- pins
++  assign uo_out  = {3'b000, uart_txd, 3'b000, host_miso};
++  assign uio_out = 8'h00;
++  assign uio_oe  = 8'h00;
+ 
+   // List all unused inputs to prevent warnings
+-  wire _unused = &{ena, clk, rst_n, 1'b0};
++  wire _unused = &{ena, ui_in[7:3], uio_in, 1'b0};
+ 
+ endmodule
+diff --git a/test/Makefile b/test/Makefile
+index 13c2a19..705c028 100644
+--- a/test/Makefile
++++ b/test/Makefile
+@@ -6,7 +6,9 @@ SIM ?= icarus
+ FST ?= -fst # Use more efficient FST format
+ TOPLEVEL_LANG ?= verilog
+ SRC_DIR = $(PWD)/../src
+-PROJECT_SOURCES = project.v
++# Keep in step with source_files in ../info.yaml
++PROJECT_SOURCES = project.v fe_reset_sync.v fe_sync.v fe_spi_host.v fe_regs.v \
++                  fe_tick_nco.v fe_fifo_sync.v fe_uart_tx.v
+ 
+ ifneq ($(GATES),yes)
+ 
+diff --git a/test/README.md b/test/README.md
+index 971c227..b4b9e82 100644
+--- a/test/README.md
++++ b/test/README.md
+@@ -45,3 +45,21 @@ Using Surfer
+ ```sh
+ surfer tb.fst
+ ```
++
++## flex-emulator tests
++
++Three layers, all cocotb on Icarus Verilog:
++
++- **Integration** (`test.py`, this directory, `make -B`). Drives the top level through its pins only, with
++  an SPI controller that is asynchronous to the chip clock, so the same file also runs on the gate-level
++  netlist in CI. `fe_host.py` is the pin-level host model the tests share.
++- **Unit** (`unit/`, `make -C unit`). One run per leaf module, with the module itself as the simulation top.
++  Run a single one with `make -C unit fifo_async`.
++- **Mutation check** (`python3 mutate.py`). Breaks the RTL in known ways, one at a time, on a throwaway
++  copy of the repository, and confirms a test fails each time. A mutant that survives is a hole in the
++  tests or logic nothing depends on. It takes a few minutes and is not part of CI. Add a mutant whenever
++  a module gains a behaviour worth protecting.
++
++What simulation cannot show: metastability, and whether the clock-domain crossings are constrained
++correctly. The dual-clock FIFO and the frequency counter still need a formal proof and a multi-clock SDC
++before they go into the top level.
+diff --git a/test/fe_host.py b/test/fe_host.py
+new file mode 100644
+index 0000000..63adff8
+--- /dev/null
++++ b/test/fe_host.py
+@@ -0,0 +1,180 @@
++# SPDX-License-Identifier: Apache-2.0
++"""Pin-level host model for the flex-emulator tests.
++
++Everything here goes through the top-level pins only (ui_in, uo_out), so the
++same code runs against the RTL and against the gate-level netlist.  The SPI
++controller is deliberately asynchronous to the chip clock: its timing comes
++from Timer, never from clk edges.
++"""
++
++from cocotb.triggers import FallingEdge, Timer
++from cocotb.utils import get_sim_time
++
++# ui_in bit numbers
++SCK = 0
++CS_N = 1
++MOSI = 2
++
++# uo_out bit numbers
++MISO = 0
++UART_TX = 4
++
++# register addresses (keep in step with src/fe_regs.v)
++ID = 0x00
++VERSION = 0x01
++SCRATCH = 0x02
++STATUS = 0x03
++CTRL = 0x04
++BAUD0 = 0x08
++BAUD1 = 0x09
++BAUD2 = 0x0A
++TXDATA = 0x0C
++ECHO = 0x0D
++
++# STATUS bits
++ST_TX_FULL = 1 << 0
++ST_TX_EMPTY = 1 << 1
++ST_UART_BUSY = 1 << 2
++ST_ECHO_VALID = 1 << 3
++ST_ECHO_FULL = 1 << 4
++ST_TX_OVF = 1 << 5
++ST_ECHO_OVF = 1 << 6
++
++ID_VALUE = 0xFE
++VERSION_VALUE = 0x01
++NCO_BITS = 24
++
++
++def baud_to_inc(baud, f_clk):
++    """Tick increment for a bit rate, as written to BAUD2..BAUD0."""
++    return round(baud * (1 << NCO_BITS) / f_clk)
++
++
++class Pins:
++    """Shadow copy of ui_in, so several coroutines can each own a few bits."""
++
++    def __init__(self, dut, value=1 << CS_N):
++        self.dut = dut
++        self.value = value
++        dut.ui_in.value = value
++
++    def set(self, bit, level):
++        self.value = (self.value & ~(1 << bit)) | ((level & 1) << bit)
++        self.dut.ui_in.value = self.value
++
++
++def out_bit(dut, bit):
++    return (int(dut.uo_out.value) >> bit) & 1
++
++
++class SpiHost:
++    """SPI mode 0 controller for the host link."""
++
++    def __init__(self, dut, pins, half_period_ps=83_000):
++        self.dut = dut
++        self.pins = pins
++        self.half = half_period_ps
++
++    async def _wait(self, ps):
++        await Timer(ps, unit="ps")
++
++    async def begin(self):
++        self.pins.set(SCK, 0)
++        self.pins.set(CS_N, 0)
++        await self._wait(self.half)
++
++    async def end(self):
++        await self._wait(self.half)
++        self.pins.set(CS_N, 1)
++        # CS_N has to be seen high by the chip before the next transaction.
++        await self._wait(2 * self.half)
++
++    async def byte(self, value):
++        """Shift one byte out on MOSI and return the byte that came back."""
++        got = 0
++        for i in range(7, -1, -1):
++            self.pins.set(MOSI, (value >> i) & 1)
++            await self._wait(self.half)
++            # Sample MISO just before the rising edge, like a real controller.
++            got = (got << 1) | out_bit(self.dut, MISO)
++            self.pins.set(SCK, 1)
++            await self._wait(self.half)
++            self.pins.set(SCK, 0)
++        return got
++
++    async def write(self, addr, data, inc=True):
++        """Write one byte or a list of bytes starting at addr."""
++        if isinstance(data, int):
++            data = [data]
++        await self.begin()
++        await self.byte((0x40 if inc else 0x00) | (addr & 0x3F))
++        for b in data:
++            await self.byte(b)
++        await self.end()
++
++    async def read(self, addr, n=1, inc=True):
++        """Read n bytes starting at addr; returns a list."""
++        await self.begin()
++        await self.byte(0x80 | (0x40 if inc else 0x00) | (addr & 0x3F))
++        got = [await self.byte(0x00) for _ in range(n)]
++        await self.end()
++        return got
++
++    async def read1(self, addr):
++        return (await self.read(addr, 1))[0]
++
++
++async def record_bit(dut, bit, log, stop):
++    """Log (time_ps, level) every time uo_out[bit] changes.
++
++    Sampled on falling clk edges, so times are good to one clk period.  Runs
++    until stop[0] is set.
++    """
++    last = None
++    while not stop[0]:
++        await FallingEdge(dut.clk)
++        level = out_bit(dut, bit)
++        if level != last:
++            log.append((get_sim_time(unit="ps"), level))
++            last = level
++
++
++def uart_decode(log, bit_ps, tol_ps):
++    """Decode 8N1 frames from an edge log and check every edge's timing.
++
++    Returns (bytes, start_times_ps).  Raises AssertionError if a stop bit is
++    low or an edge is further than tol_ps from the ideal bit grid of its frame.
++    """
++
++    def level_at(t):
++        level = log[0][1]
++        for when, lv in log:
++            if when > t:
++                break
++            level = lv
++        return level
++
++    data = []
++    starts = []
++    i = 1  # log[0] is the initial level
++    while i < len(log):
++        t0, lv = log[i]
++        if lv != 0:
++            i += 1
++            continue
++        # falling edge while idle: a start bit
++        value = 0
++        for k in range(8):
++            value |= level_at(t0 + (1.5 + k) * bit_ps) << k
++        assert level_at(t0 + 9.5 * bit_ps) == 1, f"stop bit low in frame starting at {t0} ps"
++        # every edge inside the frame must sit on the bit grid
++        j = i + 1
++        while j < len(log) and log[j][0] < t0 + 9.5 * bit_ps:
++            off = log[j][0] - t0
++            err = abs(off - round(off / bit_ps) * bit_ps)
++            assert err <= tol_ps, f"edge {off} ps into frame is {err:.0f} ps off the bit grid"
++            j += 1
++        data.append(value)
++        starts.append(t0)
++        i = j
++    return data, starts
+diff --git a/test/mutate.py b/test/mutate.py
+new file mode 100644
+index 0000000..1c35ef8
+--- /dev/null
++++ b/test/mutate.py
+@@ -0,0 +1,131 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: Apache-2.0
++"""Mutation check: break the RTL in known ways and confirm the tests notice.
++
++    python3 test/mutate.py            run every mutant
++    python3 test/mutate.py fifo       only mutants whose name contains "fifo"
++
++Each mutant is one text substitution in one source file, applied to a
++throwaway copy of the repository (the working tree is never touched), followed
++by the test target that ought to catch it.  A mutant that still passes is a
++hole in the tests, or a piece of logic nothing depends on.  Add a mutant
++whenever a module gains a behaviour worth protecting.
++
++Not part of CI: a full run takes a few minutes.
++"""
++import pathlib
++import shutil
++import subprocess
++import sys
++import tempfile
++
++REPO = pathlib.Path(__file__).resolve().parent.parent
++RUN_TIMEOUT_S = 180
++
++# (name, file, old text, new text, test target)
++#   target "top"        -> make in test/
++#   target "unit:<u>"   -> make <u> in test/unit
++MUTANTS = [
++    ("host: side effect at fetch instead of delivery", "src/fe_spi_host.v",
++     "assign bus_rd    = rd_p;", "assign bus_rd    = fetch_p;", "top"),
++    ("host: write address never increments", "src/fe_spi_host.v",
++     "if (wr_p && inc) addr <= addr + 6'd1;", "", "top"),
++    ("host: read address never increments", "src/fe_spi_host.v",
++     "addr    <= addr + {5'd0, inc};", "addr    <= addr;", "top"),
++    ("host: MISO shifted on the wrong edge", "src/fe_spi_host.v",
++     "if (sck_fall) begin\n          miso  <= tx_sr[7];", "if (sck_rise) begin\n          miso  <= tx_sr[7];", "top"),
++    ("host: aborted byte still writes", "src/fe_spi_host.v",
++     "wire       byte_done = sck_rise && (bitcnt == 3'd7);", "wire       byte_done = sck_rise && (bitcnt[1:0] == 2'd3);", "top"),
++    ("regs: sticky flags never clear", "src/fe_regs.v",
++     "tx_ovf   <= 1'b0;\n            echo_ovf <= 1'b0;", "tx_ovf   <= tx_ovf;\n            echo_ovf <= echo_ovf;", "top"),
++    ("regs: echo overflow not flagged", "src/fe_regs.v",
++     "A_ECHO:    if (echo_full) echo_ovf <= 1'b1;", "A_ECHO:    ;", "top"),
++    ("regs: tx overflow not flagged", "src/fe_regs.v",
++     "A_TXDATA:  if (tx_full) tx_ovf <= 1'b1;", "A_TXDATA:  ;", "top"),
++    ("regs: status bits swapped", "src/fe_regs.v",
++     "echo_full, echo_valid, uart_busy, tx_empty, tx_full};", "echo_valid, echo_full, uart_busy, tx_empty, tx_full};", "top"),
++    ("regs: any read pops the echo fifo", "src/fe_regs.v",
++     "if (fetch) echo_fetched <= (addr == A_ECHO) && echo_valid;", "if (fetch) echo_fetched <= echo_valid;", "top"),
++    ("regs: empty echo fifo read as stale data", "src/fe_regs.v",
++     "A_ECHO:    rdata = echo_valid ? echo_head : 8'h00;", "A_ECHO:    rdata = echo_head;", "top"),
++    ("uart: frame one bit short", "src/fe_uart_tx.v",
++     "cnt     <= 4'd10;", "cnt     <= 4'd9;", "top"),
++    ("uart: sends MSB first", "src/fe_uart_tx.v",
++     "sr      <= {1'b1, hold};", "sr      <= {1'b1, hold[0], hold[1], hold[2], hold[3], hold[4], hold[5], hold[6], hold[7]};", "top"),
++    ("uart: no holding register reuse (extra idle bit)", "src/fe_uart_tx.v",
++     "end else if (pending) begin", "end else if (pending && cnt == 4'd0) begin", "top"),
++    ("nco: tick from the wrong bit", "src/fe_tick_nco.v",
++     "tick <= sum[W];", "tick <= sum[W-1];", "top"),
++    ("nco: enable ignored", "src/fe_tick_nco.v",
++     "end else if (!en) begin", "end else if (1'b0) begin", "top"),
++    ("nco: accumulator one bit narrow", "src/fe_tick_nco.v",
++     "acc  <= sum[W-1:0];", "acc  <= {1'b0, sum[W-2:0]};", "top"),
++    ("sync fifo: never full", "src/fe_fifo_sync.v",
++     "assign wr_ready = !level[LOG2_DEPTH];", "assign wr_ready = 1'b1;", "unit:fifo_sync"),
++    ("sync fifo: reads the wrong slot", "src/fe_fifo_sync.v",
++     "assign rd_data  = mem[rptr[LOG2_DEPTH-1:0]*WIDTH+:WIDTH];", "assign rd_data  = mem[wptr[LOG2_DEPTH-1:0]*WIDTH+:WIDTH];", "unit:fifo_sync"),
++    ("async fifo: full mask wrong", "src/fe_fifo_async.v",
++     "localparam [PW-1:0] FULL_MASK = 3 << (PW - 2);", "localparam [PW-1:0] FULL_MASK = 1 << (PW - 1);", "unit:fifo_async"),
++    ("async fifo: full mask wrong (min depth)", "src/fe_fifo_async.v",
++     "localparam [PW-1:0] FULL_MASK = 3 << (PW - 2);", "localparam [PW-1:0] FULL_MASK = 1 << (PW - 1);", "unit:fifo_async_min"),
++    ("async fifo: empty from the stale pointer", "src/fe_fifo_async.v",
++     "rempty <= (rgray_nxt == wgray_r);", "rempty <= (rgray == wgray_r);", "unit:fifo_async"),
++    ("async fifo: full from the stale pointer", "src/fe_fifo_async.v",
++     "wfull <= (wgray_nxt == (rgray_w ^ FULL_MASK));", "wfull <= (wgray == (rgray_w ^ FULL_MASK));", "unit:fifo_async"),
++    ("async fifo: write ignores full", "src/fe_fifo_async.v",
++     "wire                   do_wr = wr_valid && !wfull;", "wire                   do_wr = wr_valid;", "unit:fifo_async"),
++    ("freq counter: gate one cycle long", "src/fe_freq_counter.v",
++     "if (gate_cnt == GATE_ONE) begin", "if (gate_cnt == {GATE_W{1'b0}}) begin", "unit:freq_counter"),
++    ("freq counter: no wrap-safe subtraction", "src/fe_freq_counter.v",
++     "count <= bin_r - snap;", "count <= (bin_r >= snap) ? (bin_r - snap) : {CNT_W{1'b0}};", "unit:freq_counter_small"),
++    ("freq counter: start accepted while busy", "src/fe_freq_counter.v",
++     "end else begin\n        gate_cnt <= gate_cnt - GATE_ONE;", "end else begin\n        gate_cnt <= start ? gate_len : gate_cnt - GATE_ONE;", "unit:freq_counter"),
++]
++
++
++def run(target, repo):
++    """True if the tests pass on this copy of the repo."""
++    if target == "top":
++        cwd = repo / "test"
++        cmd = "make clean >/dev/null 2>&1; make 2>&1 && python3 -m cocotb_tools.check_results results.xml"
++    else:
++        cwd = repo / "test" / "unit"
++        cmd = f"make clean >/dev/null 2>&1; make {target.split(':', 1)[1]} 2>&1"
++    try:
++        p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
++    except subprocess.TimeoutExpired:
++        return False  # a hang is a failure too
++    return p.returncode == 0
++
++
++def main():
++    wanted = sys.argv[1] if len(sys.argv) > 1 else ""
++    mutants = [m for m in MUTANTS if wanted in m[0]]
++    survivors = []
++    for name, rel, old, new, target in mutants:
++        with tempfile.TemporaryDirectory() as tmp:
++            repo = pathlib.Path(tmp) / "repo"
++            shutil.copytree(
++                REPO,
++                repo,
++                ignore=shutil.ignore_patterns(".git", "sim_build", "__pycache__", "*.fst", "results*.xml", "runs"),
++            )
++            f = repo / rel
++            text = f.read_text()
++            if text.count(old) != 1:
++                print(f"STALE     {name}: pattern found {text.count(old)} times in {rel}", flush=True)
++                survivors.append(name)
++                continue
++            f.write_text(text.replace(old, new))
++            passed = run(target, repo)
++        print(f"{'SURVIVED' if passed else 'killed':9s} {name}  [{target}]", flush=True)
++        if passed:
++            survivors.append(name)
++    print(f"\n{len(mutants) - len(survivors)} of {len(mutants)} mutants killed")
++    if survivors:
++        print("not killed:", *survivors, sep="\n  ")
++    return 1 if survivors else 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/test/tb.v b/test/tb.v
+index 2e86ae5..3fd9e3e 100644
+--- a/test/tb.v
++++ b/test/tb.v
+@@ -23,8 +23,7 @@ module tb ();
+   wire [7:0] uio_out;
+   wire [7:0] uio_oe;
+ 
+-  // Replace tt_um_example with your module name:
+-  tt_um_example user_project (
++  tt_um_rcyaon_flex_emulator user_project (
+       .ui_in  (ui_in),    // Dedicated inputs
+       .uo_out (uo_out),   // Dedicated outputs
+       .uio_in (uio_in),   // IOs: Input path
+diff --git a/test/test.py b/test/test.py
+index 26592e7..97d505c 100644
+--- a/test/test.py
++++ b/test/test.py
+@@ -1,40 +1,225 @@
+-# SPDX-FileCopyrightText: © 2024 Tiny Tapeout
+ # SPDX-License-Identifier: Apache-2.0
++"""Integration tests for the top level.
++
++These use the top-level pins only, so the same file runs on the gate-level
++netlist in CI.  Unit tests for the leaf modules live in test/unit.
++"""
++
++import random
+ 
+ import cocotb
+ from cocotb.clock import Clock
+-from cocotb.triggers import ClockCycles
++from cocotb.triggers import ClockCycles, Timer
+ 
++import fe_host as fe
+ 
+-@cocotb.test()
+-async def test_project(dut):
+-    dut._log.info("Start")
++CLK_PS = 16_666  # 60 MHz
++F_CLK = 1e12 / CLK_PS
+ 
+-    # Set the clock period to 10 us (100 KHz)
+-    clock = Clock(dut.clk, 10, unit="us")
+-    cocotb.start_soon(clock.start())
+ 
+-    # Reset
+-    dut._log.info("Reset")
++async def start(dut, half_period_ps=83_000):
++    """Clock, reset, and a host on the SPI pins."""
++    cocotb.start_soon(Clock(dut.clk, CLK_PS, unit="ps").start())
++    pins = fe.Pins(dut)
+     dut.ena.value = 1
+-    dut.ui_in.value = 0
+     dut.uio_in.value = 0
+     dut.rst_n.value = 0
+-    await ClockCycles(dut.clk, 10)
++    await ClockCycles(dut.clk, 5)
+     dut.rst_n.value = 1
++    await ClockCycles(dut.clk, 5)
++    # Put the host at an arbitrary phase relative to clk.
++    await Timer(random.randrange(1, CLK_PS), unit="ps")
++    return fe.SpiHost(dut, pins, half_period_ps)
++
++
++@cocotb.test(timeout_time=20, timeout_unit="ms")
++async def test_reset_state(dut):
++    """Outputs after reset: UART idle high, MISO low, no pin driven."""
++    await start(dut)
++    assert fe.out_bit(dut, fe.UART_TX) == 1
++    assert fe.out_bit(dut, fe.MISO) == 0
++    assert int(dut.uio_oe.value) == 0
++    assert int(dut.uio_out.value) == 0
++
++
++@cocotb.test(timeout_time=20, timeout_unit="ms")
++async def test_registers(dut):
++    """ID, scratch, and burst access with and without address increment."""
++    host = await start(dut)
++
++    assert await host.read1(fe.ID) == fe.ID_VALUE
++    assert await host.read1(fe.VERSION) == fe.VERSION_VALUE
++    assert await host.read(fe.ID, 2) == [fe.ID_VALUE, fe.VERSION_VALUE]
++
++    for value in (0x00, 0xFF, 0xA5, 0x5A, 0x01, 0x80):
++        await host.write(fe.SCRATCH, value)
++        assert await host.read1(fe.SCRATCH) == value
++
++    # burst write with increment, then read back both ways
++    await host.write(fe.BAUD0, [0x12, 0x34, 0x56])
++    assert await host.read(fe.BAUD0, 3) == [0x12, 0x34, 0x56]
++    assert await host.read1(fe.BAUD1) == 0x34
++    # without increment the same register is read again and again
++    assert await host.read(fe.BAUD2, 3, inc=False) == [0x56, 0x56, 0x56]
++    # without increment a burst write lands on one register, last byte wins
++    await host.write(fe.SCRATCH, [0x11, 0x22, 0x33], inc=False)
++    assert await host.read1(fe.SCRATCH) == 0x33
++    assert await host.read(fe.BAUD0, 3) == [0x12, 0x34, 0x56]
++
++    # unmapped addresses read as zero and ignore writes
++    await host.write(0x3F, 0xEE)
++    assert await host.read1(0x3F) == 0x00
++    assert await host.read1(fe.SCRATCH) == 0x33
++
++
++@cocotb.test(timeout_time=20, timeout_unit="ms")
++async def test_aborted_transactions(dut):
++    """Raising CS_N mid-byte must not write anything."""
++    host = await start(dut)
++    await host.write(fe.SCRATCH, 0x77)
++
++    # command byte complete, data byte cut off after 5 bits
++    await host.begin()
++    await host.byte(0x40 | fe.SCRATCH)
++    for bit in (1, 0, 1, 0, 1):
++        host.pins.set(fe.MOSI, bit)
++        await Timer(host.half, unit="ps")
++        host.pins.set(fe.SCK, 1)
++        await Timer(host.half, unit="ps")
++        host.pins.set(fe.SCK, 0)
++    await host.end()
++    assert await host.read1(fe.SCRATCH) == 0x77
++
++    # command byte itself cut off; the next transaction must still parse
++    await host.begin()
++    for bit in (0, 1, 0):
++        host.pins.set(fe.MOSI, bit)
++        await Timer(host.half, unit="ps")
++        host.pins.set(fe.SCK, 1)
++        await Timer(host.half, unit="ps")
++        host.pins.set(fe.SCK, 0)
++    await host.end()
++    assert await host.read1(fe.SCRATCH) == 0x77
++    assert await host.read1(fe.ID) == fe.ID_VALUE
++
++
++@cocotb.test(timeout_time=20, timeout_unit="ms")
++async def test_echo_fifo(dut):
++    """Echo FIFO: order, flags, and no byte lost to the read prefetch."""
++    host = await start(dut)
++
++    status = await host.read1(fe.STATUS)
++    assert status & fe.ST_ECHO_VALID == 0
++    assert status & fe.ST_TX_EMPTY
++
++    # empty FIFO reads as zero and stays empty
++    assert await host.read(fe.ECHO, 2, inc=False) == [0, 0]
++
++    data = [0xC0 + i for i in range(8)]
++    await host.write(fe.ECHO, data, inc=False)
++    status = await host.read1(fe.STATUS)
++    assert status & fe.ST_ECHO_VALID and status & fe.ST_ECHO_FULL
++    assert status & fe.ST_ECHO_OVF == 0
++
++    # a ninth byte does not fit: dropped, and the sticky flag says so
++    await host.write(fe.ECHO, 0xEE)
++    assert (await host.read1(fe.STATUS)) & fe.ST_ECHO_OVF
++    await host.write(fe.STATUS, 0x00)
++    assert (await host.read1(fe.STATUS)) & fe.ST_ECHO_OVF == 0
++
++    # A read command with no data clocks must not pop anything.
++    await host.begin()
++    await host.byte(0x80 | fe.ECHO)
++    await host.end()
++
++    # Reads split across transactions of different lengths: nothing skipped.
++    got = await host.read(fe.ECHO, 1, inc=False)
++    got += await host.read(fe.ECHO, 3, inc=False)
++    for _ in range(4):
++        got += await host.read(fe.ECHO, 1, inc=False)
++    assert got == data, f"echo returned {got}"
++
++    status = await host.read1(fe.STATUS)
++    assert status & (fe.ST_ECHO_VALID | fe.ST_ECHO_FULL) == 0
++    assert await host.read1(fe.ECHO) == 0
++
++    # Reading past the end returns zeros and leaves the FIFO consistent.
++    await host.write(fe.ECHO, [0x31, 0x32], inc=False)
++    # partly filled: has data, not full, and the transmit side is untouched
++    status = await host.read1(fe.STATUS)
++    assert status == fe.ST_ECHO_VALID | fe.ST_TX_EMPTY, f"status {status:#04x}"
++    assert await host.read(fe.ECHO, 4, inc=False) == [0x31, 0x32, 0, 0]
++    await host.write(fe.ECHO, [0x41, 0x42, 0x43], inc=False)
++    assert await host.read(fe.ECHO, 3, inc=False) == [0x41, 0x42, 0x43]
++
++    # With increment, the burst walks on past ECHO after one pop.
++    await host.write(fe.ECHO, [0x51, 0x52], inc=False)
++    got = await host.read(fe.ECHO, 2)  # ECHO, then the unmapped 0x0E
++    assert got == [0x51, 0x00]
++    assert await host.read1(fe.ECHO) == 0x52
++
++
++@cocotb.test(timeout_time=20, timeout_unit="ms")
++async def test_spi_speeds(dut):
++    """Random traffic at several SCK rates, up to the documented limit."""
++    host = await start(dut)
++    rng = random.Random(1234)
++    # 8.4, 10, 25 and 120 clk periods per SCK period, none a multiple of clk
++    for half in (70_000, 83_333, 211_000, 1_000_003):
++        host.half = half
++        for _ in range(12):
++            await Timer(rng.randrange(1, CLK_PS), unit="ps")
++            value = rng.randrange(256)
++            await host.write(fe.SCRATCH, value)
++            assert await host.read1(fe.SCRATCH) == value, f"half period {half} ps"
++        block = [rng.randrange(256) for _ in range(3)]
++        await host.write(fe.BAUD0, block)
++        assert await host.read(fe.BAUD0, 3) == block, f"half period {half} ps"
++
++
++@cocotb.test(timeout_time=20, timeout_unit="ms")
++async def test_uart_tx(dut):
++    """Bytes pushed through the host come out as 8N1 at the programmed rate."""
++    host = await start(dut)
++
++    baud = 1_000_000
++    inc = fe.baud_to_inc(baud, F_CLK)
++    bit_ps = (1 << fe.NCO_BITS) / inc * CLK_PS
++    await host.write(fe.BAUD0, [inc & 0xFF, (inc >> 8) & 0xFF, (inc >> 16) & 0xFF])
++
++    log = []
++    stop = [False]
++    cocotb.start_soon(fe.record_bit(dut, fe.UART_TX, log, stop))
++
++    # Tick disabled: nine bytes fit (eight in the FIFO, one in the holding
++    # register), the tenth is dropped and flagged, and nothing is sent yet.
++    message = [0x48, 0x69, 0x21, 0x00, 0xFF, 0x55, 0xAA, 0x0D, 0x0A]
++    await host.write(fe.TXDATA, message, inc=False)
++    status = await host.read1(fe.STATUS)
++    assert status == fe.ST_TX_FULL | fe.ST_UART_BUSY, f"status {status:#04x}"
++    await host.write(fe.TXDATA, 0xEE)
++    assert (await host.read1(fe.STATUS)) & fe.ST_TX_OVF
++    await host.write(fe.STATUS, 0)
++    assert len(log) == 1 and log[0][1] == 1, "UART moved while the tick was off"
+ 
+-    dut._log.info("Test project behavior")
++    await host.write(fe.CTRL, 0x01)
++    await Timer(int((len(message) * 10 + 3) * bit_ps), unit="ps")
++    stop[0] = True
+ 
+-    # Set the input values you want to test
+-    dut.ui_in.value = 20
+-    dut.uio_in.value = 30
++    status = await host.read1(fe.STATUS)
++    assert status == fe.ST_TX_EMPTY, f"status {status:#04x}"
+ 
+-    # Wait for one clock cycle to see the output values
+-    await ClockCycles(dut.clk, 1)
++    # Every tick lands on the clk grid, up to one clk late.  The recorder adds
++    # the same half-clk offset to every edge, which cancels.
++    tol = CLK_PS + 100
++    data, starts = fe.uart_decode(log, bit_ps, tol_ps=tol)
++    assert data == message, f"UART sent {[hex(b) for b in data]}"
+ 
+-    # The following assersion is just an example of how to check the output values.
+-    # Change it to match the actual expected output of your module:
+-    assert dut.uo_out.value == 50
++    # Back-to-back frames: exactly ten bit times from start bit to start bit.
++    for a, b in zip(starts, starts[1:]):
++        assert abs((b - a) - 10 * bit_ps) <= tol, f"frame spacing {b - a} ps"
+ 
+-    # Keep testing the module by changing the input values, waiting for
+-    # one or more clock cycles, and asserting the expected output values.
++    # Long-run rate: the fractional tick must not drift.
++    span = starts[-1] - starts[0]
++    ideal = (len(message) - 1) * 10 * bit_ps
++    assert abs(span - ideal) <= tol, f"drift over the burst: {span - ideal:.0f} ps"
+diff --git a/test/unit/Makefile b/test/unit/Makefile
+new file mode 100644
+index 0000000..47a62b2
+--- /dev/null
++++ b/test/unit/Makefile
+@@ -0,0 +1,21 @@
++# Unit tests for the leaf modules in ../../src.
++#
++#   make               run every unit, stop at the first failure
++#   make fifo_async    run one
++#   make clean
++#
++# Each unit is its own cocotb run (see unit.mk); the module under test is the
++# simulation top level, there is no Verilog wrapper.
++
++UNITS := fifo_sync fifo_async fifo_async_min freq_counter freq_counter_small
++
++.PHONY: all clean $(UNITS)
++
++all: $(UNITS)
++
++$(UNITS):
++	$(MAKE) -f unit.mk UNIT=$@
++	python3 -m cocotb_tools.check_results results_$@.xml
++
++clean:
++	rm -rf sim_build __pycache__ results_*.xml
+diff --git a/test/unit/test_fifo_async.py b/test/unit/test_fifo_async.py
+new file mode 100644
+index 0000000..5e2ef8c
+--- /dev/null
++++ b/test/unit/test_fifo_async.py
+@@ -0,0 +1,234 @@
++# SPDX-License-Identifier: Apache-2.0
++"""fe_fifo_async with unrelated clocks, random stalls, and a stopped write clock.
++
++A simulation cannot show metastability, so this checks the pointer logic and
++the handshakes, not the synchronizers themselves.  The crossing also needs a
++formal proof and the right SDC before it can be trusted.
++"""
++
++import os
++import random
++from collections import deque
++
++import cocotb
++from cocotb.triggers import FallingEdge, RisingEdge, Timer
++
++LOG2_DEPTH = int(os.environ.get("FE_LOG2_DEPTH", "3"))
++WIDTH = int(os.environ.get("FE_WIDTH", "8"))
++DEPTH = 1 << LOG2_DEPTH
++
++
++class GappedClock:
++    """A clock that can be paused (low) and resumed."""
++
++    def __init__(self, signal, period_ps):
++        self.signal = signal
++        self.half = period_ps // 2
++        self.running = True
++
++    async def run(self):
++        self.signal.value = 0
++        while True:
++            await Timer(self.half, unit="ps")
++            if self.running:
++                self.signal.value = 1
++            await Timer(self.half, unit="ps")
++            self.signal.value = 0
++
++
++class Bench:
++    def __init__(self, dut, wperiod_ps, rperiod_ps, seed):
++        self.dut = dut
++        self.rng = random.Random(seed)
++        self.model = deque()
++        self.written = 0
++        self.read = 0
++        self.wclk = GappedClock(dut.wclk, wperiod_ps)
++        self.rclk = GappedClock(dut.rclk, rperiod_ps)
++        self.rperiod = rperiod_ps
++        self.wperiod = wperiod_ps
++
++    async def reset(self):
++        dut = self.dut
++        dut.wr_valid.value = 0
++        dut.wr_data.value = 0
++        dut.rd_ready.value = 0
++        dut.wrst_n.value = 0
++        dut.rrst_n.value = 0
++        cocotb.start_soon(self.wclk.run())
++        # an arbitrary phase between the two clocks
++        await Timer(self.rng.randrange(1, 5000), unit="ps")
++        cocotb.start_soon(self.rclk.run())
++        for _ in range(3):
++            await RisingEdge(dut.wclk)
++            await RisingEdge(dut.rclk)
++        dut.wrst_n.value = 1
++        dut.rrst_n.value = 1
++
++    async def writer(self, count, p_valid):
++        """Offer `count` words, each accepted exactly once."""
++        dut = self.dut
++        sent = 0
++        refused = 0
++        while sent < count:
++            await FallingEdge(dut.wclk)
++            # Nothing in these tests keeps the FIFO full for long.
++            assert refused < 20_000, "writer starved: wr_ready never came back"
++            refused += 1
++            if self.rng.random() < p_valid:
++                data = self.rng.randrange(1 << WIDTH)
++                dut.wr_valid.value = 1
++                dut.wr_data.value = data
++                # wr_ready is a flop: its value now is its value at the next edge
++                if int(dut.wr_ready.value):
++                    self.model.append(data)
++                    self.written += 1
++                    sent += 1
++                    refused = 0
++            else:
++                dut.wr_valid.value = 0
++        await FallingEdge(dut.wclk)
++        dut.wr_valid.value = 0
++
++    async def reader(self, p_ready, stop):
++        """Pop whenever data is offered and we feel like it; check each word."""
++        dut = self.dut
++        while True:
++            await FallingEdge(dut.rclk)
++            if stop[0]:
++                dut.rd_ready.value = 0
++                return
++            ready = self.rng.random() < p_ready
++            dut.rd_ready.value = int(ready)
++            if int(dut.rd_valid.value):
++                assert self.model, "FIFO offers data that was never written"
++                assert int(dut.rd_data.value) == self.model[0], "head word is wrong"
++                if ready:
++                    self.model.popleft()
++                    self.read += 1
++
++    async def drain(self, max_rclk_cycles=400):
++        """Read until the model is empty; fail if the FIFO never delivers."""
++        dut = self.dut
++        for _ in range(max_rclk_cycles):
++            if not self.model:
++                break
++            await FallingEdge(dut.rclk)
++            dut.rd_ready.value = 1
++            if int(dut.rd_valid.value):
++                assert int(dut.rd_data.value) == self.model.popleft()
++                self.read += 1
++        await FallingEdge(dut.rclk)
++        dut.rd_ready.value = 0
++        assert not self.model, f"{len(self.model)} words never came out"
++
++
++async def traffic(dut, wperiod_ps, rperiod_ps, seed, words, p_valid, p_ready):
++    bench = Bench(dut, wperiod_ps, rperiod_ps, seed)
++    await bench.reset()
++    stop = [False]
++    rd = cocotb.start_soon(bench.reader(p_ready, stop))
++    await bench.writer(words, p_valid)
++    stop[0] = True
++    await rd
++    await bench.drain()
++    assert bench.read == bench.written == words
++    # and it ends empty
++    await FallingEdge(dut.rclk)
++    await FallingEdge(dut.rclk)
++    await FallingEdge(dut.rclk)
++    assert int(dut.rd_valid.value) == 0
++
++
++@cocotb.test(timeout_time=5, timeout_unit="ms")
++async def test_fast_writer(dut):
++    await traffic(dut, 7_000, 16_666, seed=11, words=1500, p_valid=0.9, p_ready=0.8)
++
++
++@cocotb.test(timeout_time=5, timeout_unit="ms")
++async def test_fast_reader(dut):
++    await traffic(dut, 16_666, 7_000, seed=12, words=1500, p_valid=0.9, p_ready=0.8)
++
++
++@cocotb.test(timeout_time=5, timeout_unit="ms")
++async def test_nearly_equal_clocks(dut):
++    # 0.1 % apart, so the phase sweeps slowly through every alignment
++    await traffic(dut, 10_000, 10_010, seed=13, words=3000, p_valid=1.0, p_ready=1.0)
++
++
++@cocotb.test(timeout_time=5, timeout_unit="ms")
++async def test_very_different_clocks(dut):
++    await traffic(dut, 3_000, 50_000, seed=14, words=600, p_valid=1.0, p_ready=0.6)
++    await traffic(dut, 50_000, 3_000, seed=15, words=600, p_valid=0.6, p_ready=1.0)
++
++
++@cocotb.test(timeout_time=5, timeout_unit="ms")
++async def test_fills_to_exactly_depth(dut):
++    """With nobody reading, exactly DEPTH words are accepted."""
++    bench = Bench(dut, 9_000, 14_000, seed=16)
++    await bench.reset()
++    accepted = 0
++    for _ in range(4 * DEPTH + 8):
++        await FallingEdge(dut.wclk)
++        dut.wr_valid.value = 1
++        data = bench.rng.randrange(1 << WIDTH)
++        dut.wr_data.value = data
++        if int(dut.wr_ready.value):
++            bench.model.append(data)
++            accepted += 1
++    await FallingEdge(dut.wclk)
++    dut.wr_valid.value = 0
++    assert accepted == DEPTH, f"accepted {accepted} words into a depth-{DEPTH} FIFO"
++    assert int(dut.wr_ready.value) == 0
++    await bench.drain()
++    # the write side sees the space again after its synchronizer delay
++    for _ in range(6):
++        await FallingEdge(dut.wclk)
++    assert int(dut.wr_ready.value) == 1
++
++
++@cocotb.test(timeout_time=5, timeout_unit="ms")
++async def test_stopped_write_clock(dut):
++    """Words written before wclk stops stay readable; restart works."""
++    bench = Bench(dut, 6_000, 16_666, seed=17)
++    await bench.reset()
++    n = DEPTH - 1 if DEPTH > 2 else DEPTH
++    await bench.writer(n, p_valid=1.0)
++    # one more edge so the last pointer update is registered, then stop wclk
++    await FallingEdge(dut.wclk)
++    bench.wclk.running = False
++    await Timer(5 * bench.rperiod, unit="ps")
++    await bench.drain()
++    assert bench.read == n
++
++    # restart: the full/empty view may be stale for a few cycles, never unsafe
++    bench.wclk.running = True
++    stop = [False]
++    rd = cocotb.start_soon(bench.reader(1.0, stop))
++    await bench.writer(5 * DEPTH, p_valid=1.0)
++    stop[0] = True
++    await rd
++    await bench.drain()
++    assert bench.read == bench.written == n + 5 * DEPTH
++
++
++@cocotb.test(timeout_time=5, timeout_unit="ms")
++async def test_stopped_read_clock(dut):
++    """The writer fills up and holds while rclk is stopped, then recovers."""
++    bench = Bench(dut, 6_000, 16_666, seed=18)
++    await bench.reset()
++    bench.rclk.running = False
++    accepted = 0
++    for _ in range(3 * DEPTH + 6):
++        await FallingEdge(dut.wclk)
++        dut.wr_valid.value = 1
++        data = bench.rng.randrange(1 << WIDTH)
++        dut.wr_data.value = data
++        if int(dut.wr_ready.value):
++            bench.model.append(data)
++            accepted += 1
++    await FallingEdge(dut.wclk)
++    dut.wr_valid.value = 0
++    assert accepted == DEPTH
++    bench.rclk.running = True
++    await bench.drain()
+diff --git a/test/unit/test_fifo_sync.py b/test/unit/test_fifo_sync.py
+new file mode 100644
+index 0000000..e1cc9f5
+--- /dev/null
++++ b/test/unit/test_fifo_sync.py
+@@ -0,0 +1,96 @@
++# SPDX-License-Identifier: Apache-2.0
++"""fe_fifo_sync against a queue model, cycle by cycle."""
++
++import os
++import random
++from collections import deque
++
++import cocotb
++from cocotb.clock import Clock
++from cocotb.triggers import ClockCycles, FallingEdge, Timer
++
++LOG2_DEPTH = int(os.environ.get("FE_LOG2_DEPTH", "3"))
++WIDTH = int(os.environ.get("FE_WIDTH", "8"))
++DEPTH = 1 << LOG2_DEPTH
++
++
++async def reset(dut):
++    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
++    dut.wr_valid.value = 0
++    dut.wr_data.value = 0
++    dut.rd_ready.value = 0
++    dut.rst_n.value = 0
++    await ClockCycles(dut.clk, 3)
++    dut.rst_n.value = 1
++    await FallingEdge(dut.clk)
++
++
++async def run(dut, model, rng, cycles, p_write, p_read):
++    """Drive random traffic and check every output every cycle."""
++    for _ in range(cycles):
++        wr_valid = rng.random() < p_write
++        rd_ready = rng.random() < p_read
++        wr_data = rng.randrange(1 << WIDTH)
++        dut.wr_valid.value = int(wr_valid)
++        dut.wr_data.value = wr_data
++        dut.rd_ready.value = int(rd_ready)
++        await Timer(1, unit="ns")  # let the combinational outputs settle
++
++        wr_ready = int(dut.wr_ready.value)
++        rd_valid = int(dut.rd_valid.value)
++        assert int(dut.level.value) == len(model)
++        assert wr_ready == (len(model) < DEPTH)
++        assert rd_valid == (len(model) > 0)
++        if rd_valid:
++            assert int(dut.rd_data.value) == model[0]
++
++        # what the coming clock edge will do
++        if rd_valid and rd_ready:
++            model.popleft()
++        if wr_valid and wr_ready:
++            model.append(wr_data)
++        await FallingEdge(dut.clk)
++
++
++@cocotb.test(timeout_time=5, timeout_unit="ms")
++async def test_reset(dut):
++    await reset(dut)
++    assert int(dut.rd_valid.value) == 0
++    assert int(dut.wr_ready.value) == 1
++    assert int(dut.level.value) == 0
++
++
++@cocotb.test(timeout_time=5, timeout_unit="ms")
++async def test_fill_then_drain(dut):
++    await reset(dut)
++    model = deque()
++    rng = random.Random(1)
++    await run(dut, model, rng, 3 * DEPTH, p_write=1.0, p_read=0.0)
++    assert len(model) == DEPTH
++    await run(dut, model, rng, 3 * DEPTH, p_write=0.0, p_read=1.0)
++    assert len(model) == 0
++
++
++@cocotb.test(timeout_time=5, timeout_unit="ms")
++async def test_random_traffic(dut):
++    await reset(dut)
++    model = deque()
++    rng = random.Random(2)
++    for p_write, p_read in ((0.5, 0.5), (0.9, 0.3), (0.3, 0.9), (1.0, 1.0), (0.7, 0.7)):
++        await run(dut, model, rng, 3000, p_write, p_read)
++
++
++@cocotb.test(timeout_time=5, timeout_unit="ms")
++async def test_reset_empties(dut):
++    await reset(dut)
++    model = deque()
++    await run(dut, model, random.Random(3), DEPTH, p_write=1.0, p_read=0.0)
++    dut.wr_valid.value = 0
++    dut.rd_ready.value = 0
++    dut.rst_n.value = 0
++    await ClockCycles(dut.clk, 2)
++    dut.rst_n.value = 1
++    await FallingEdge(dut.clk)
++    assert int(dut.rd_valid.value) == 0
++    assert int(dut.level.value) == 0
++    await run(dut, deque(), random.Random(4), 200, 0.6, 0.6)
+diff --git a/test/unit/test_freq_counter.py b/test/unit/test_freq_counter.py
+new file mode 100644
+index 0000000..7689e56
+--- /dev/null
++++ b/test/unit/test_freq_counter.py
+@@ -0,0 +1,177 @@
++# SPDX-License-Identifier: Apache-2.0
++"""fe_freq_counter: count accuracy against known clock ratios."""
++
++import os
++import random
++
++import cocotb
++from cocotb.clock import Clock
++from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
++
++CNT_W = int(os.environ.get("FE_CNT_W", "20"))
++GATE_W = int(os.environ.get("FE_GATE_W", "16"))
++REF_PS = 16_666  # 60 MHz reference
++
++
++_clocks = []
++
++
++async def reset(dut, meas_period_ps, phase_ps=1234):
++    """Reset with a fresh reference clock and (optionally) a measured clock.
++
++    Clocks left over from an earlier call in the same test are cancelled
++    first, otherwise two drivers would fight over the same signal.
++    """
++    while _clocks:
++        _clocks.pop().cancel()
++    dut.start.value = 0
++    dut.gate_len.value = 0
++    dut.clk_meas.value = 0
++    dut.rst_n.value = 0
++    _clocks.append(cocotb.start_soon(Clock(dut.clk, REF_PS, unit="ps").start()))
++    if meas_period_ps:
++        await Timer(phase_ps, unit="ps")
++        _clocks.append(cocotb.start_soon(Clock(dut.clk_meas, meas_period_ps, unit="ps").start()))
++    await ClockCycles(dut.clk, 4)
++    dut.rst_n.value = 1
++    await ClockCycles(dut.clk, 4)
++    if meas_period_ps:
++        # the measured domain needs two of its own edges to leave reset
++        await Timer(3 * meas_period_ps, unit="ps")
++
++
++async def measure(dut, gate_len):
++    """Run one measurement; returns (count, cycles from start to done)."""
++    await FallingEdge(dut.clk)
++    dut.gate_len.value = gate_len & ((1 << GATE_W) - 1)
++    dut.start.value = 1
++    await FallingEdge(dut.clk)
++    dut.start.value = 0
++    assert int(dut.busy.value) == 1
++    assert int(dut.done.value) == 0
++    limit = (gate_len if gate_len else 1 << GATE_W) + 4
++    cycles = 0
++    while int(dut.busy.value):
++        assert cycles < limit, f"still busy {cycles} cycles into a gate of {gate_len}"
++        await FallingEdge(dut.clk)
++        cycles += 1
++    assert int(dut.done.value) == 1
++    return int(dut.count.value), cycles
++
++
++def expected(gate_len, meas_period_ps):
++    return gate_len * REF_PS / meas_period_ps
++
++
++@cocotb.test(timeout_time=20, timeout_unit="ms")
++async def test_ratios(dut):
++    """Count is within one of gate * f_meas / f_ref for a spread of ratios."""
++    max_count = (1 << CNT_W) - 1
++    max_gate = 1 << GATE_W
++    rng = random.Random(5)
++    # 13.7 MHz, about equal, 143 MHz, 200 MHz, 1 MHz
++    for meas_ps in (73_000, 16_670, 6_994, 5_000, 1_000_002):
++        await reset(dut, meas_ps, phase_ps=rng.randrange(1, meas_ps))
++        gates = [1, 2, 3, 16, 100, 1000, 4096]
++        for gate in gates:
++            if gate >= max_gate or expected(gate, meas_ps) > max_count:
++                continue
++            for _ in range(3):
++                await ClockCycles(dut.clk, rng.randrange(1, 9))
++                count, cycles = await measure(dut, gate)
++                want = expected(gate, meas_ps)
++                assert abs(count - want) <= 1.0001, (
++                    f"meas {meas_ps} ps, gate {gate}: counted {count}, expected {want:.2f}"
++                )
++                assert cycles == gate, f"gate {gate} took {cycles} cycles"
++
++
++@cocotb.test(timeout_time=20, timeout_unit="ms")
++async def test_gate_zero_is_full_scale(dut):
++    """gate_len = 0 means 2**GATE_W cycles."""
++    meas_ps = 73_000 if CNT_W >= 16 else 300_000
++    await reset(dut, meas_ps)
++    count, cycles = await measure(dut, 0)
++    assert cycles == 1 << GATE_W
++    want = expected(1 << GATE_W, meas_ps)
++    assert abs(count - want) <= 1.0001, f"counted {count}, expected {want:.2f}"
++
++
++# Only worth running on the narrow-counter build, where wraps are frequent.
++@cocotb.test(skip=CNT_W > 10, timeout_time=20, timeout_unit="ms")
++async def test_counter_wraps(dut):
++    """Measurements that straddle a wrap of the free-running counter."""
++    meas_ps = 5_000
++    gate = min(32, (1 << GATE_W) - 1)
++    await reset(dut, meas_ps)
++    assert expected(gate, meas_ps) < (1 << CNT_W) - 1
++    rng = random.Random(6)
++    for _ in range(60):
++        await ClockCycles(dut.clk, rng.randrange(1, 40))
++        count, _ = await measure(dut, gate)
++        want = expected(gate, meas_ps)
++        assert abs(count - want) <= 1.0001, f"counted {count}, expected {want:.2f}"
++
++
++@cocotb.test(timeout_time=20, timeout_unit="ms")
++async def test_stopped_clock_counts_zero(dut):
++    await reset(dut, None)
++    count, _ = await measure(dut, 50)
++    assert count == 0
++
++
++@cocotb.test(timeout_time=20, timeout_unit="ms")
++async def test_clock_stops_mid_gate(dut):
++    """A clock that dies during the gate gives a short count, not garbage."""
++    meas_ps = 20_000
++    await reset(dut, None)
++    gate = min(60, (1 << GATE_W) - 1)
++
++    async def burst(edges):
++        for _ in range(edges):
++            dut.clk_meas.value = 1
++            await Timer(meas_ps // 2, unit="ps")
++            dut.clk_meas.value = 0
++            await Timer(meas_ps // 2, unit="ps")
++
++    # let the measured domain come out of reset, then go quiet
++    await burst(6)
++    await ClockCycles(dut.clk, 6)
++
++    await FallingEdge(dut.clk)
++    dut.gate_len.value = gate
++    dut.start.value = 1
++    await FallingEdge(dut.clk)
++    dut.start.value = 0
++    await burst(7)
++    for _ in range(gate + 4):
++        if not int(dut.busy.value):
++            break
++        await FallingEdge(dut.clk)
++    assert not int(dut.busy.value)
++    assert int(dut.count.value) == 7
++
++
++@cocotb.test(timeout_time=20, timeout_unit="ms")
++async def test_start_while_busy_is_ignored(dut):
++    meas_ps = 16_670
++    await reset(dut, meas_ps)
++    gate = min(40, (1 << GATE_W) - 1)
++    await FallingEdge(dut.clk)
++    dut.gate_len.value = gate
++    dut.start.value = 1
++    await FallingEdge(dut.clk)
++    # keep start asserted, and change gate_len, for the whole measurement
++    dut.gate_len.value = 5
++    cycles = 0
++    while int(dut.busy.value):
++        assert cycles <= gate, "start or gate_len changed a measurement in progress"
++        await FallingEdge(dut.clk)
++        cycles += 1
++    assert cycles == gate
++    assert abs(int(dut.count.value) - expected(gate, meas_ps)) <= 1.0001
++    # start is still high, so the next measurement begins right away
++    await RisingEdge(dut.clk)
++    await FallingEdge(dut.clk)
++    assert int(dut.busy.value) == 1
++    dut.start.value = 0
+diff --git a/test/unit/unit.mk b/test/unit/unit.mk
+new file mode 100644
+index 0000000..accb8eb
+--- /dev/null
++++ b/test/unit/unit.mk
+@@ -0,0 +1,44 @@
++# One cocotb run for one unit.  Called by the Makefile as:  make -f unit.mk UNIT=<name>
++
++SIM ?= icarus
++TOPLEVEL_LANG ?= verilog
++SRC_DIR = $(CURDIR)/../../src
++
++# unit            top level          sources
++TOP_fifo_sync          = fe_fifo_sync
++SRC_fifo_sync          = fe_fifo_sync.v
++TEST_fifo_sync         = test_fifo_sync
++
++TOP_fifo_async         = fe_fifo_async
++SRC_fifo_async         = fe_fifo_async.v fe_sync.v
++TEST_fifo_async        = test_fifo_async
++
++# Smallest legal depth: the pointers are two bits wide, which is the corner
++# case of the full comparison.
++TOP_fifo_async_min     = fe_fifo_async
++SRC_fifo_async_min     = fe_fifo_async.v fe_sync.v
++TEST_fifo_async_min    = test_fifo_async
++PARAMS_fifo_async_min  = LOG2_DEPTH=1 WIDTH=5
++
++TOP_freq_counter       = fe_freq_counter
++SRC_freq_counter       = fe_freq_counter.v fe_sync.v fe_reset_sync.v
++TEST_freq_counter      = test_freq_counter
++
++# Narrow counter, so that it wraps many times during the test.
++TOP_freq_counter_small    = fe_freq_counter
++SRC_freq_counter_small    = fe_freq_counter.v fe_sync.v fe_reset_sync.v
++TEST_freq_counter_small   = test_freq_counter
++PARAMS_freq_counter_small = CNT_W=8 GATE_W=6
++
++TOPLEVEL            = $(TOP_$(UNIT))
++VERILOG_SOURCES     = $(addprefix $(SRC_DIR)/,$(SRC_$(UNIT)))
++COCOTB_TEST_MODULES = $(TEST_$(UNIT))
++SIM_BUILD           = sim_build/$(UNIT)
++
++# Parameter overrides go to the simulator and, as FE_<NAME>, to the test.
++COMPILE_ARGS += $(foreach p,$(PARAMS_$(UNIT)),-P$(TOPLEVEL).$(p))
++$(foreach p,$(PARAMS_$(UNIT)),$(eval export FE_$(p)))
++
++export COCOTB_RESULTS_FILE = results_$(UNIT).xml
++
++include $(shell cocotb-config --makefiles)/Makefile.sim
