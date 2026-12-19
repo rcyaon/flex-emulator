@@ -7,6 +7,11 @@ on:
 jobs:
   gds:
     runs-on: ubuntu-24.04
+    # tt-gds-action keeps PDK_ROOT as a step-local variable, and tt_tool.py only
+    # passes --pdk-root to LibreLane when PDK_ROOT is in the environment. Export
+    # it so LibreLane uses the PDK prefetched below instead of downloading again.
+    env:
+      PDK_ROOT: /home/runner/pdk
     steps:
       - name: checkout repo
         uses: actions/checkout@v6
@@ -21,7 +26,7 @@ jobs:
       - name: Cache PDK
         uses: actions/cache@v4
         with:
-          path: /home/runner/pdk/ciel
+          path: ${{ env.PDK_ROOT }}/ciel
           key: ciel-ihp-sg13-e73adb4045731ddec21634146d536380057f6a26
 
       - name: Prefetch PDK
@@ -32,7 +37,7 @@ jobs:
         run: |
           pip install 'ciel>=3.3,<4'
           for i in 1 2 3 4 5 6; do
-            ciel fetch --pdk-root /home/runner/pdk --pdk-family ihp-sg13 -l all "$PDK_VERSION" && exit 0
+            ciel fetch --pdk-root "$PDK_ROOT" --pdk-family ihp-sg13 -l all "$PDK_VERSION" && exit 0
             echo "PDK fetch attempt $i failed, retrying"
             sleep $((i * 10))
           done
